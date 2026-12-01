@@ -11,10 +11,11 @@ def example_run(trip_id="day1-out-1", current=2, at_arrival=0):
         "vehicle_id": "test-bus",
         "route_id": "233000136",
         "station_sequence": 12,
+        "stateCd": "2",
         "observed_at": "2026-11-23T08:00:00+09:00",
         "remaining_seats": current,
     }
-    arrival = dict(before, station_sequence=13, station_id="233002421",
+    arrival = dict(before, station_sequence=13, station_id="233002421", stateCd="1",
                    observed_at="2026-11-23T08:03:00+09:00", remaining_seats=at_arrival)
     return {"before": before, "arrival": arrival, "arrival_verified": True}
 
@@ -42,11 +43,119 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(result["scored_runs"], 4)
         self.assertEqual(result["full_misses"], 1)
         self.assertEqual(result["false_alarms"], 1)
+        self.assertEqual(result["full_abstentions"], 1)
+        self.assertEqual(result["seat_matches"], 1)
+        self.assertEqual(result["seat_mismatches"], 3)
         self.assertEqual(result["accuracy"], 0.5)
         self.assertEqual(result["guided_runs"], 5)
         self.assertEqual(result["abstained_runs"], 1)
         self.assertEqual(result["guidance_coverage"], 5 / 6)
         self.assertEqual(result["abstention_rate"], 1 / 6)
+
+    def test_first_departure_uses_reception_time_even_with_unknown_seats(self):
+        row = example_run(current=None)
+        first = row["before"]
+        later = dict(first, observed_at="2026-11-22T23:01:00Z", remaining_seats=0)
+        earlier_stop = dict(first, station_sequence=11,
+                            observed_at="2026-11-23T07:58:00+09:00", remaining_seats=0)
+        dwelling = dict(first, stateCd="1",
+                        observed_at="2026-11-23T07:59:00+09:00", remaining_seats=0)
+        row["before"] = [later, dwelling, earlier_stop, first]
+        result = evaluate([row])
+        self.assertEqual(result["eligible_runs"], 1)
+        self.assertEqual(result["verified_labels"], 1)
+        self.assertEqual(result["abstained_runs"], 1)
+        self.assertEqual(result["full_abstentions"], 1)
+        self.assertEqual(result["scored_runs"], 0)
+        self.assertEqual(result["seat_matches"] + result["seat_mismatches"], 0)
+
+    def test_positive_seat_counts_are_compared_exactly(self):
+        result = evaluate([example_run("same", 4, 4), example_run("different", 4, 3)])
+        self.assertEqual(result["accuracy"], 1)
+        self.assertEqual(result["seat_matches"], 1)
+        self.assertEqual(result["seat_mismatches"], 1)
+
+    def test_conflicting_first_departures_require_review(self):
+        row = example_run(current=0)
+        first = row["before"]
+        row["before"] = [first, dict(first, remaining_seats=False)]
+        with self.assertRaisesRegex(ValueError, "불일치"):
+            evaluate([row])
+
+    def test_mixed_trips_cannot_supply_the_first_departure(self):
+        for change in ({"vehicle_id": "another-bus"}, {"trip_id": "another-trip"},
+                       {"observed_at": "2026-11-22T08:00:00+09:00"}):
+            with self.subTest(change=change):
+                row = example_run()
+                before = row["before"]
+                row["before"] = [dict(before, **change), before]
+                with self.assertRaisesRegex(ValueError, "같은 운행"):
+                    evaluate([row])
+
+    def test_full_abstentions_need_a_verified_full_arrival(self):
+        unverified = example_run("unverified", None, 0)
+        unverified["arrival_verified"] = False
+        result = evaluate([unverified, example_run("not-full", None, 2)])
+        self.assertEqual(result["abstained_runs"], 2)
+        self.assertEqual(result["full_abstentions"], 0)
+
+    def test_state_accepts_api_integer_and_string_codes(self):
+        for departure, arrival in ((2, 1), ("2", "1")):
+            with self.subTest(departure=departure, arrival=arrival):
+                row = example_run()
+                row["before"]["stateCd"] = departure
+                row["arrival"]["stateCd"] = arrival
+                self.assertEqual(evaluate([row])["scored_runs"], 1)
+
+    def test_missing_or_nonarrival_state_cannot_label_a_target_observation(self):
+        for state in (None, "2", 2, True, False):
+            with self.subTest(state=state):
+                row = example_run(current=0)
+                if state is None:
+                    del row["arrival"]["stateCd"]
+                else:
+                    row["arrival"]["stateCd"] = state
+                result = evaluate([row])
+                self.assertEqual(result["guided_runs"], 1)
+                self.assertEqual(result["verified_labels"], 0)
+                self.assertEqual(result["unlabeled_reasons"], {"wrong_arrival_state": 1})
+                self.assertEqual(result["scored_runs"], 0)
+                self.assertEqual(result["seat_matches"] + result["seat_mismatches"], 0)
+
+    def test_identified_run_without_departure_counted_once_and_outside_coverage(self):
+        missing = example_run("missing")
+        at_stop = dict(missing["before"], stateCd=1)
+        previous = dict(missing["before"], station_sequence=11)
+        missing["before"] = [previous, at_stop]
+        result = evaluate([missing, deepcopy(missing), example_run("departed")])
+        self.assertEqual(result["missing_departure_runs"], 1)
+        self.assertEqual(result["excluded_before_rows"], 1)
+        self.assertEqual(result["duplicate_rows"], 1)
+        self.assertEqual(result["eligible_runs"], 1)
+        self.assertEqual(result["guided_runs"], 1)
+        self.assertEqual(result["verified_labels"], 1)
+        self.assertEqual(result["guidance_coverage"], 1)
+
+    def test_identifiable_target_arrival_counts_missing_when_before_is_empty(self):
+        for before in (None, []):
+            with self.subTest(before=before):
+                row = example_run()
+                row["before"] = before
+                result = evaluate([row])
+                self.assertEqual(result["missing_departure_runs"], 1)
+                self.assertEqual(result["excluded_before_rows"], 1)
+                self.assertEqual(result["eligible_runs"], 0)
+                self.assertEqual(result["verified_labels"], 0)
+
+    def test_single_observation_requires_departure_sequence_and_state(self):
+        for sequence, state in ((11, 2), (13, 2), (12, "1"), (12, None), (12, True)):
+            with self.subTest(sequence=sequence, state=state):
+                row = example_run()
+                row["before"].update(station_sequence=sequence, stateCd=state)
+                result = evaluate([row])
+                self.assertEqual(result["missing_departure_runs"], 1)
+                self.assertEqual(result["eligible_runs"], 0)
+                self.assertIsNone(result["guidance_coverage"])
 
     def test_unobserved_and_unverified_arrivals_are_not_ground_truth(self):
         rows = [example_run("no-arrival"), example_run("unverified")]
@@ -98,7 +207,8 @@ class BaselineTests(unittest.TestCase):
 
     def test_scope_and_missing_run_evidence_are_excluded(self):
         for field, value in (
-            ("route_id", "other"), ("station_sequence", 11), ("station_sequence", 13),
+            ("route_id", "other"),
+            ("station_sequence", 40),
             ("trip_id", "   "), ("vehicle_id", None), ("observed_at", "08:00"),
         ):
             with self.subTest(field=field, value=value):
@@ -106,6 +216,7 @@ class BaselineTests(unittest.TestCase):
                 row["before"][field] = value
                 result = evaluate([row])
                 self.assertEqual(result["excluded_before_rows"], 1)
+                self.assertEqual(result["missing_departure_runs"], 0)
                 self.assertEqual(result["eligible_runs"], 0)
 
     def test_duplicates_do_not_weight_runs_and_conflicts_require_review(self):

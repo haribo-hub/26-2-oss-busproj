@@ -9,6 +9,7 @@ ROUTE_ID = "233000136"
 TARGET_STATION_ID = "233002421"
 # 노선 전체 순번 12→13은 회차점(39번) 이전의 강남행 구간이다.
 TARGET_SEQUENCE = 13
+TURNAROUND_SEQUENCE = 39
 KOREA_TIME = timezone(timedelta(hours=9))
 
 
@@ -39,21 +40,60 @@ def observation_time(observation):
         return None
 
 
-def eligible_before(before):
-    """같은 예측 시점을 비교하도록 강남행 12번 정류장의 식별 가능한 관측만 쓴다."""
+def outbound_trip(observation):
+    """운행을 식별할 수 있는 강남행 관측인지 확인한다."""
     for field in ("trip_id", "vehicle_id"):
-        value = before.get(field)
+        value = observation.get(field)
         if not isinstance(value, str) or not value.strip():
-            return False
-    sequence = before.get("station_sequence")
-    return (before.get("route_id") == ROUTE_ID
-            and type(sequence) is int and sequence == TARGET_SEQUENCE - 1
-            and observation_time(before) is not None)
+            return None
+    sequence = observation.get("station_sequence")
+    received_at = observation_time(observation)
+    if (observation.get("route_id") != ROUTE_ID or received_at is None
+            or type(sequence) is not int or not 1 <= sequence < TURNAROUND_SEQUENCE):
+        return None
+    return observation["trip_id"], observation["vehicle_id"], received_at.date()
 
 
-def arrival_label(event):
-    """A/B 검토와 관측값이 뒷받침하는 도착 정답 또는 제외 사유를 돌려준다."""
-    before = event["before"]
+def first_departure(event):
+    """식별한 운행 ID와 첫 12번 출발 관측을 돌려준다. 좌석 누락도 첫 수신으로 친다."""
+    observations = event.get("before")
+    if isinstance(observations, dict):
+        observations = [observations]
+    if observations is None or observations == []:
+        arrival = event.get("arrival")
+        if not isinstance(arrival, dict):
+            raise ValueError("출발 미관측 운행을 식별할 관측 자료가 필요합니다.")
+        trip = outbound_trip(arrival)
+        return (trip[0] if trip else None), None
+    if not isinstance(observations, list) or not all(isinstance(item, dict) for item in observations):
+        raise ValueError("before에는 관측 객체 또는 같은 운행의 관측 배열이 필요합니다.")
+
+    trips = {outbound_trip(observation) for observation in observations}
+    if len(trips) != 1:
+        raise ValueError("before에 같은 운행·차량·운행일의 강남행 관측만 넣어 주세요.")
+    trip = trips.pop()
+    if trip is None:
+        return None, None
+    departures = [
+        observation for observation in observations
+        if observation["station_sequence"] == TARGET_SEQUENCE - 1
+        and str(observation.get("stateCd")) == "2"
+    ]
+    if not departures:
+        return trip[0], None
+    first = min(departures, key=observation_time)
+    first_at = observation_time(first)
+    seats_at_first = {
+        json.dumps(observation.get("remaining_seats")) for observation in departures
+        if observation_time(observation) == first_at
+    }
+    if len(seats_at_first) > 1:
+        raise ValueError("첫 12번 출발 수신 시각의 좌석 값이 불일치합니다.")
+    return trip[0], first
+
+
+def verified_arrival_seats(event, before):
+    """A/B가 확인한 같은 운행의 13번 도착 좌석 또는 제외 사유를 돌려준다."""
     arrival = event.get("arrival")
     if arrival is None:
         return None, "arrival_not_observed"
@@ -67,6 +107,8 @@ def arrival_label(event):
     if (arrival.get("station_id") != TARGET_STATION_ID
             or type(sequence) is not int or sequence != TARGET_SEQUENCE):
         return None, "wrong_target"
+    if str(arrival.get("stateCd")) != "1":
+        return None, "wrong_arrival_state"
     before_at = observation_time(before)
     arrived_at = observation_time(arrival)
     if before_at is None or arrived_at is None or arrived_at <= before_at:
@@ -76,61 +118,75 @@ def arrival_label(event):
     seats = arrival.get("remaining_seats")
     if not valid_seat_count(seats):
         return None, "unknown_arrival_seats"
-    return seats == 0, None
+    return seats, None
 
 
 def evaluate(events):
-    """한 운행의 첫 12번 관측 하나를 사용한다. 시점이 다른 중복 입력은 거절한다."""
+    """운행별 첫 12번 출발 때 예측하고, 같은 운행의 13번 도착 좌석으로 평가한다."""
     if not isinstance(events, list):
         raise ValueError("검토 자료는 운행별 행을 담은 JSON 배열이어야 합니다.")
     seen = {}
     reasons = {}
     excluded = 0
     duplicates = 0
+    missing_departures = 0
     guided = 0
     labels = 0
     scored = 0
     misses = 0
     false_alarms = 0
+    full_abstentions = 0
+    seat_matches = 0
     for row_number, event in enumerate(events, 1):
-        if not isinstance(event, dict) or not isinstance(event.get("before"), dict):
-            raise ValueError(f"{row_number}행에 before 관측 객체가 필요합니다.")
-        before = event["before"]
-        if not eligible_before(before):
+        if not isinstance(event, dict):
+            raise ValueError(f"{row_number}행에 운행 객체가 필요합니다.")
+        trip_id, before = first_departure(event)
+        if trip_id is None:
             excluded += 1
             continue
 
-        trip_id = before["trip_id"]
         # JSON으로 비교해야 false와 0, true와 1이 같은 자료로 취급되지 않는다.
         signature = json.dumps(event, sort_keys=True, ensure_ascii=False)
         if trip_id in seen:
             if seen[trip_id] != signature:
                 raise ValueError(f"{row_number}행의 운행 기록이 중복·불일치합니다. "
-                                 "해당 운행의 첫 12번 관측과 도착 근거를 대조하세요.")
+                                 "해당 운행의 첫 12번 출발 관측과 도착 근거를 대조하세요.")
             duplicates += 1
             continue
         seen[trip_id] = signature
+        if before is None:
+            excluded += 1
+            missing_departures += 1
+            continue
 
-        prediction = predict_full(before.get("remaining_seats"))
+        current_seats = before.get("remaining_seats")
+        prediction = predict_full(current_seats)
         if prediction is not None:
             guided += 1
-        actual, reason = arrival_label(event)
+        arrival_seats, reason = verified_arrival_seats(event, before)
         if reason:
             reasons[reason] = reasons.get(reason, 0) + 1
             continue
         labels += 1
-        if prediction is not None:
-            scored += 1
-            if actual and not prediction:
-                misses += 1
-            if prediction and not actual:
-                false_alarms += 1
+        actual_full = arrival_seats == 0
+        if prediction is None:
+            if actual_full:
+                full_abstentions += 1
+            continue
+        scored += 1
+        if current_seats == arrival_seats:
+            seat_matches += 1
+        if actual_full and not prediction:
+            misses += 1
+        if prediction and not actual_full:
+            false_alarms += 1
 
-    eligible = len(seen)
+    eligible = len(seen) - missing_departures
     return {
         "input_rows": len(events),
         "excluded_before_rows": excluded,
         "duplicate_rows": duplicates,
+        "missing_departure_runs": missing_departures,
         "eligible_runs": eligible,
         "guided_runs": guided,
         "abstained_runs": eligible - guided,
@@ -140,7 +196,10 @@ def evaluate(events):
         "unlabeled_reasons": reasons,
         "scored_runs": scored,
         "full_misses": misses,
+        "full_abstentions": full_abstentions,
         "false_alarms": false_alarms,
+        "seat_matches": seat_matches,
+        "seat_mismatches": scored - seat_matches,
         "accuracy": (scored - misses - false_alarms) / scored if scored else None,
     }
 

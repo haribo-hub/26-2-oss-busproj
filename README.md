@@ -105,7 +105,7 @@ python -m src.prepare_bus_history --archives ~/Downloads
 python -m unittest discover -s tests -v
 ~~~
 
-확장 CSV는 기본으로 `data/processed/6002/step4_2026_local/`에 저장된다. 다시 실행할 때는 `--output`으로 새 폴더를 지정한다. [최신 STEP 4 CSV와 B 인계 명세](data/processed/6002/step4_2026/README.md)에서 18,326행의 확장 특징과 사건 표, A~D 선택 및 조인 예제를 확인할 수 있다. [10·11·12번 기준 자료](data/processed/6002/step2_2026/README.md)는 이전 결과 대조용이다. [pandas 원본 예제 재현 기록](docs/pandas-reproduction.md)에는 기존 macOS 실행 결과가 있다.
+최신 CSV는 기본으로 `data/processed/6002/step4_trends_2026_local/`에 저장된다. 다시 실행할 때는 `--output`으로 새 폴더를 지정한다. [최신 A·D·E 인계 명세](data/processed/6002/step4_trends_2026/README.md)에서 최신 사건 표, 18,326행의 공통 특징, 가림 검증과 조인 예제를 확인할 수 있다. [10·11·12번 기준 자료](data/processed/6002/step2_2026/README.md)는 이전 결과 대조용이다. [pandas 원본 예제 재현 기록](docs/pandas-reproduction.md)에는 기존 macOS 실행 결과가 있다.
 
 ### STEP 4 · 예솔초 전 전체 접근 구간
 
@@ -136,6 +136,12 @@ python -m unittest discover -s tests -v
 서비스에서는 예솔초에 다음 도착할 차량을 선정한 뒤 API 갱신마다 동일한 특징 구조로 판단할 계획이다. 과거 학습 표의 특징은 기록표상 출발 시점의 카드 태그이며, 이동 중·교차로 통과 시점은 실시간 API 재생으로 검증해야 한다. 실시간에서는 수신 시각, 운행 정합성, 이미 지난 실제 정차 지점을 확인해 같은 단위로 특징을 만든다. API 정류장 순번을 그대로 남은 정류장 수로 해석하기 전에 이동·출발·도착 상태와 함께 대조한다. 현재 좌석이 비면 이전값과 경과 시간을 보존하고 보류한다. [경기버스정보 위치 API 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusLocation)
 
 과목 안내 19·24·27쪽에 대응하는 개선 근거는 정류장 하드코딩을 노선 데이터로 바꾼 구현, 기존 결과 보존, 입력 지원 범위 확대의 수치와 검증 기록이다. 모델 학습과 실시간 적용 결과는 별도 평가한다.
+
+### STEP 4 추가 · 동일 회차의 좌석 감소 추세
+
+E는 기존 D의 마지막 관측 0석에 최근 좌석 감소와 남은 정류장별 예상 소진을 종합한 학습 후보를 더한다. 마지막 좌석 수의 고정 상한은 없다. 07:00~09:00 기본 범위에서 10회를 추가했고 학습 유효 운행은 D 836회에서 E 841회로 늘었다. 9~10월 가림 시험에서 선택된 한 건은 비만석이었다. E는 동일한 관측 평가셋으로 A·D와 비교할 학습 실험이다.
+
+새 사건 CSV는 기존 A~D의 모든 열과 값을 보존하고 E 관련 사후 정보만 추가했다. 공통 특징 CSV는 기존 18,326행과 바이트 단위로 일치했다. macOS에서 저장소 테스트 46개가 통과했다. [미관측 추적, 가림 검증, B 인계](data/processed/6002/step4_trends_2026/README.md)
 
 ## 팀 역할과 협업
 

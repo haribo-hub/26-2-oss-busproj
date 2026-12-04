@@ -1,5 +1,7 @@
 # 6002번 전체 접근 구간 · B 학습 데이터 인계
 
+A·D·E 학습은 [최신 추세 보정 사건 CSV와 인계](../step4_trends_2026/README.md)를 사용한다. 이 폴더의 18,326행 특징 CSV는 해당 사건 표와 연결한다.
+
 최신 학습 입력은 이 폴더의 [prediction_features.csv](prediction_features.csv) **18,326행**이다. 기존 [arrival_events.csv](../step2_2026/arrival_events.csv) **1,670행**과 연결한다. STEP 4에서 원본으로 다시 만든 사건 CSV는 기존 파일과 바이트 단위로 같아 같은 파일을 사용한다. 10·11·12번 기준 입력 4,998행은 [이전 실험 비교용](../step2_2026/prediction_features.csv)으로 보관한다.
 
 | 사용할 파일 | 크기(바이트) | SHA-256 |

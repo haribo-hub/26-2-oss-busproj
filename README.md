@@ -8,7 +8,7 @@
 
 ## 시작하기
 
-[API 조회 도구](src/probe_api.py)는 Python 3의 표준 라이브러리를 사용한다. 저장소 루트에서 아래 명령으로 API 키 없이 오프라인 테스트를 실행할 수 있다.
+[API 조회 도구](src/probe_api.py)는 Python 3의 표준 라이브러리를 사용한다. 전체 오프라인 테스트는 아래 과거 가공 절에서 pandas를 설치한 가상환경에서 실행한다. API 키는 필요 없다.
 
 ~~~bash
 python3 -m unittest discover -s tests -v
@@ -88,6 +88,22 @@ python3 -m src.probe_api --help
 ~~~
 
 JSON 저장 성공은 API 업무 결과의 성공이나 도착 정답 검증을 의미하지 않는다. 도구는 반복 수집, 운행 연결, 학습, 만석 판정을 하지 않는다. 수집 주기와 호출 한도는 서비스별 승인 내역을 확인한 뒤 정한다.
+
+## A · 6002번 과거 카드 태그 가공
+
+예솔초 도착 시각이 2026년 1~10월 월~금 07:00 이상 09:00 미만(KST)인 6002번 강남행을 가공한다. [경기도 원자료](https://www.data.go.kr/data/15178764/fileData.do)의 `노선별 자료_2026.zip`과 `운행기록표_2026.zip`을 같은 폴더에 둔다. 저장소 루트에서 가상환경과 정류장 자료를 준비한다.
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install pandas==2.2.3
+mkdir -p data/2026-12-03/6002
+unzip -j -n data/live_validation/2026-12-03.zip '2026-12-03/6002/stations_*.json' -d data/2026-12-03/6002
+python -m src.prepare_bus_history --archives ~/Downloads
+python -m unittest discover -s tests -v
+~~~
+
+재생성한 CSV는 기본으로 `data/processed/6002/step2_2026_local/`에 저장된다. 같은 명령을 다시 실행할 때는 `--output`으로 새 폴더를 지정한다. [공개 CSV와 B 인계 명세](data/processed/6002/step2_2026/README.md)에는 각 열과 A~D 선택 방법, 예제 코드가 있다. [pandas 원본 재현과 검증 기록](docs/pandas-reproduction.md)에는 macOS에서 실행한 결과가 있다.
 
 ## 팀 역할과 협업
 

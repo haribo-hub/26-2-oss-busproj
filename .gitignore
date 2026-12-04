@@ -12,3 +12,5 @@ __pycache__/
 
 # 실측 원본은 이용 조건과 공유 범위를 검토한 뒤 별도로 공유
 /data/raw/
+/data/????-??-??/
+/data/processed/6002/step2_2026_local/

@@ -16,9 +16,8 @@ from .audit_bus_history import DayEvidence, REPORT_FILE, in_morning, read_tags, 
 ROUTE_ID = "233000136"
 TARGET_STATION_ID = "233002421"
 TARGET_SEQUENCE = 13
-PREDICTION_STOPS = (10, 11, 12)
 KST = timezone(timedelta(hours=9))
-DEFAULT_OUTPUT = Path("data/processed/6002/step2_2026_local")
+DEFAULT_OUTPUT = Path("data/processed/6002/step4_2026_local")
 
 
 def at_kst(day, seconds):
@@ -240,7 +239,7 @@ def build_event(day, member, evidence, column, distances, recovered_tag=None):
     return event
 
 
-def snapshot_records(day, event, evidence, column, sequence, distance):
+def snapshot_records(day, event, evidence, column, sequence, distances):
     slot = evidence.slots.get(sequence)
     cutoff = slot[2][column] if slot is not None else None
     _, arrivals, _ = evidence.slots[TARGET_SEQUENCE]
@@ -254,7 +253,7 @@ def snapshot_records(day, event, evidence, column, sequence, distance):
         **keys,
         "prediction_time": at_kst(day, cutoff),
         "snapshot_kind": "last_tag_by_recorded_departure",
-        "stops_left": distance,
+        "stops_left": distances[sequence],
         "split": event["split"],
         "input_missing_reason": (
             "departure_time_unavailable" if cutoff is None else
@@ -264,7 +263,8 @@ def snapshot_records(day, event, evidence, column, sequence, distance):
     }
     observations = [
         {**keys, "station_seq": stop, "tag_at": at_kst(day, tag), "seats": seats}
-        for stop, records in points.items() for tag, seats in records
+        for stop, records in points.items() if stop in distances
+        for tag, seats in records
     ]
     return row, observations
 
@@ -281,10 +281,15 @@ def build_features(snapshot_rows, tag_rows):
     observations["tag_at"] = pd.to_datetime(observations["tag_at"], utc=True).dt.tz_convert(KST)
     observations = observations.sort_values(["tag_at", "station_seq"])
     is_current = observations["station_seq"].eq(observations["prediction_station_seq"])
+    is_previous = observations["station_seq"].lt(observations["prediction_station_seq"])
     current = observations.loc[is_current, keys + ["tag_at", "seats"]]
     current = current.rename(columns={"tag_at": "feature_observed_at", "seats": "current_seats"})
-    previous = observations.loc[~is_current, keys + ["tag_at", "seats"]]
-    previous = previous.rename(columns={"tag_at": "previous_observed_at", "seats": "previous_seats"})
+    previous = observations.loc[is_previous, keys + ["station_seq", "tag_at", "seats"]]
+    previous = previous.rename(columns={
+        "station_seq": "previous_station_seq",
+        "tag_at": "previous_observed_at",
+        "seats": "previous_seats",
+    })
     matched = pd.merge_asof(
         anchors, current, by=keys, left_on="prediction_time", right_on="feature_observed_at",
     )
@@ -296,7 +301,14 @@ def build_features(snapshot_rows, tag_rows):
     features = snapshots.merge(
         matched.drop(columns="prediction_time"), on=keys, how="left", validate="one_to_one",
     )
-    features["time_bucket"] = features["prediction_time"].dt.floor("30min").dt.strftime("%H:%M")
+    prediction_time = features["prediction_time"]
+    features["time_bucket"] = prediction_time.dt.floor("30min").dt.strftime("%H:%M")
+    features["weekday"] = prediction_time.dt.dayofweek.astype("Int64")
+    features["previous_station_seq"] = features["previous_station_seq"].astype("Int64")
+    last_observed_at = features["feature_observed_at"].fillna(features["previous_observed_at"])
+    features["seat_observation_age_seconds"] = (
+        (prediction_time - last_observed_at).dt.total_seconds().astype("Int64")
+    )
     return features
 
 
@@ -335,8 +347,8 @@ def build_tables(archives, stations_day):
                 event = build_event(day, member, evidence, column, distances, recovered.get(column))
                 event_rows.append(event)
                 if core:
-                    for sequence in PREDICTION_STOPS:
-                        row, records = snapshot_records(day, event, evidence, column, sequence, distances[sequence])
+                    for sequence in distances:
+                        row, records = snapshot_records(day, event, evidence, column, sequence, distances)
                         snapshot_rows.append(row)
                         tag_rows.extend(records)
 

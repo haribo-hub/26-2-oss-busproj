@@ -4,6 +4,7 @@ import argparse
 import csv
 from datetime import date, datetime, time, timedelta, timezone
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -11,13 +12,16 @@ from zipfile import ZipFile
 import pandas as pd
 
 from .audit_bus_history import DayEvidence, REPORT_FILE, in_morning, read_tags, station_map
+from .history_seat_trends import (
+    add_trend_labels, index_raw_tags, inspect_approach, masked_checks, station_drop_profile,
+)
 
 
 ROUTE_ID = "233000136"
 TARGET_STATION_ID = "233002421"
 TARGET_SEQUENCE = 13
 KST = timezone(timedelta(hours=9))
-DEFAULT_OUTPUT = Path("data/processed/6002/step4_2026_local")
+DEFAULT_OUTPUT = Path("data/processed/6002/step4_trends_2026_local")
 
 
 def at_kst(day, seconds):
@@ -322,8 +326,10 @@ def build_tables(archives, stations_day):
         seq: sum(seq < other <= target for other in actual_sequences)
         for seq in sorted(actual_sequences) if seq < target
     }
+    stops = (*distances, target)
     tags, _ = read_tags(archives / "노선별 자료_2026.zip", route_id=ROUTE_ID)
     event_rows, snapshot_rows, tag_rows = [], [], []
+    traces = {}
     with ZipFile(archives / "운행기록표_2026.zip") as archive:
         for member in sorted(archive.namelist()):
             match = REPORT_FILE.search(member)
@@ -334,7 +340,9 @@ def build_tables(archives, stations_day):
             if day.month > 10 or day.weekday() >= 5:
                 continue
             report = list(csv.reader(io.StringIO(archive.read(member).decode("cp949"))))
-            evidence = DayEvidence(tags[ROUTE_ID, day_key], report, stations, target)
+            daily_tags = tags[ROUTE_ID, day_key]
+            evidence = DayEvidence(daily_tags, report, stations, target)
+            raw_tags = index_raw_tags(daily_tags)
             _, arrivals, _ = evidence.slots[target]
             vehicles = [evidence.vehicle(col) for col in range(len(arrivals))]
             recovered = recover_target_tags(evidence, vehicles)
@@ -347,6 +355,13 @@ def build_tables(archives, stations_day):
                 event = build_event(day, member, evidence, column, distances, recovered.get(column))
                 event_rows.append(event)
                 if core:
+                    vehicle = vehicles[column]
+                    points = evidence.seats(column, vehicle, through=target)
+                    before = pre_target_records(points, arrival, distances)
+                    traces[event["event_id"]] = inspect_approach(
+                        evidence, column, vehicle, stops, target, before, event,
+                        target_bounds(evidence, column), raw_tags,
+                    )
                     for sequence in distances:
                         row, records = snapshot_records(day, event, evidence, column, sequence, distances)
                         snapshot_rows.append(row)
@@ -363,7 +378,35 @@ def build_tables(archives, stations_day):
     ), "Int64"))
     if not events["event_id"].is_unique:
         raise ValueError("운행기록표에 중복된 회차가 있습니다.")
-    return events, build_features(snapshot_rows, tag_rows)
+    profile = station_drop_profile(events, traces, stops)
+    events = add_trend_labels(events, traces, stops, profile)
+    validation = {
+        "station_drop_profile": profile.reset_index().to_dict("records"),
+        "masked_checks": masked_checks(events, traces, stops, profile),
+    }
+    return events, build_features(snapshot_rows, tag_rows), audit_unobserved_stops(events, traces), validation
+
+
+def audit_unobserved_stops(events, traces):
+    """미관측 목표 운행의 중간 관측과 태그 부재 근거를 별도 표에 저장한다."""
+    rows = []
+    unobserved = events.loc[events["core_arrival_window"] & events["tag_full_label"].isna()]
+    for event in unobserved.itertuples():
+        previous = None
+        for sequence, item in traces[event.event_id].items():
+            delta = item.seats - previous if item.seats is not None and previous is not None else None
+            rows.append({
+                "event_id": event.event_id, "station_seq": sequence, "tag_status": item.status,
+                "observed_seats": item.seats, "change_from_previous_observation": delta,
+                "tag_at": at_kst(event.service_date, item.tag_second), "dwell_seconds": item.dwell_seconds,
+            })
+            if item.seats is not None:
+                previous = item.seats
+    columns = ["event_id", "station_seq", "tag_status", "observed_seats",
+               "change_from_previous_observation", "tag_at", "dwell_seconds"]
+    return pd.DataFrame(rows, columns=columns).astype(dict.fromkeys(
+        ("observed_seats", "change_from_previous_observation", "dwell_seconds"), "Int64",
+    ))
 
 
 def main():
@@ -374,19 +417,22 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         parser.error("--output은 새 디렉터리여야 합니다.")
-    events, features = build_tables(args.archives, args.stations_day)
+    events, features, audit, validation = build_tables(args.archives, args.stations_day)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=args.output.parent) as temp_dir:
         staging = Path(temp_dir) / "output"
         staging.mkdir()
         events.to_csv(staging / "arrival_events.csv", index=False)
         features.to_csv(staging / "prediction_features.csv", index=False)
+        audit.to_csv(staging / "unobserved_stop_audit.csv", index=False)
+        (staging / "trend_validation.json").write_text(json.dumps(validation, ensure_ascii=False, indent=2) + "\n")
         staging.rename(args.output)
     core = events[events["core_arrival_window"]]
     print(core.groupby(["split", "label_source"]).size().to_string())
     print(f"기본 운행 {len(core)}회, 추가 검토 운행 {len(events) - len(core)}회, 입력 {len(features)}행")
     print(f"보조 연결 {events['tag_match_method'].eq('bounded_window').sum()}회")
     print(f"추정 후보 B/C/D: {core[['candidate_b', 'candidate_c', 'candidate_d']].sum().tolist()}")
+    print(f"E 전체 추정 {core['candidate_e'].sum()}회, 추세로 추가 {core['candidate_e_trend'].sum()}회")
     print(f"저장 위치 {args.output}")
 
 

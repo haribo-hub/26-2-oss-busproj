@@ -1,15 +1,24 @@
 """6002번 과거 카드 태그를 B의 학습·검토용 표로 가공한다."""
 
-from datetime import datetime, time, timedelta, timezone
+import argparse
+import csv
+from datetime import date, datetime, time, timedelta, timezone
+import io
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
-from .audit_bus_history import in_morning
+import pandas as pd
+
+from .audit_bus_history import DayEvidence, REPORT_FILE, in_morning, read_tags, station_map
 
 
 ROUTE_ID = "233000136"
 TARGET_STATION_ID = "233002421"
 TARGET_SEQUENCE = 13
+PREDICTION_STOPS = (10, 11, 12)
 KST = timezone(timedelta(hours=9))
+DEFAULT_OUTPUT = Path("data/processed/6002/step2_2026_local")
 
 
 def at_kst(day, seconds):
@@ -229,3 +238,145 @@ def build_event(day, member, evidence, column, distances, recovered_tag=None):
         "raw_ref": f"{member}:column={raw_column}",
     }
     return event
+
+
+def snapshot_records(day, event, evidence, column, sequence, distance):
+    slot = evidence.slots.get(sequence)
+    cutoff = slot[2][column] if slot is not None else None
+    _, arrivals, _ = evidence.slots[TARGET_SEQUENCE]
+    arrival = arrivals[column]
+    if cutoff is not None and arrival is not None and cutoff >= arrival:
+        cutoff = None
+    vehicle = evidence.vehicle_at(column, sequence, cutoff) if cutoff is not None else None
+    points = evidence.seats(column, vehicle, through=sequence, cutoff=cutoff)
+    keys = {"event_id": event["event_id"], "prediction_station_seq": sequence}
+    row = {
+        **keys,
+        "prediction_time": at_kst(day, cutoff),
+        "snapshot_kind": "last_tag_by_recorded_departure",
+        "stops_left": distance,
+        "split": event["split"],
+        "input_missing_reason": (
+            "departure_time_unavailable" if cutoff is None else
+            "trip_unlinked_at_prediction" if vehicle is None else
+            "current_tag_unlinked" if not points.get(sequence) else None
+        ),
+    }
+    observations = [
+        {**keys, "station_seq": stop, "tag_at": at_kst(day, tag), "seats": seats}
+        for stop, records in points.items() for tag, seats in records
+    ]
+    return row, observations
+
+
+def build_features(snapshot_rows, tag_rows):
+    """현재 지점과 더 앞 정류장의 마지막 관측을 각각 시점 기준으로 연결한다."""
+    snapshots = pd.DataFrame(snapshot_rows)
+    keys = ["event_id", "prediction_station_seq"]
+    snapshots["prediction_time"] = pd.to_datetime(snapshots["prediction_time"], utc=True).dt.tz_convert(KST)
+    anchors = snapshots.dropna(subset=["prediction_time"])[keys + ["prediction_time"]]
+    anchors = anchors.sort_values("prediction_time", kind="stable")
+    observations = pd.DataFrame(tag_rows, columns=keys + ["station_seq", "tag_at", "seats"])
+    observations["prediction_station_seq"] = observations["prediction_station_seq"].astype(int)
+    observations["tag_at"] = pd.to_datetime(observations["tag_at"], utc=True).dt.tz_convert(KST)
+    observations = observations.sort_values(["tag_at", "station_seq"])
+    is_current = observations["station_seq"].eq(observations["prediction_station_seq"])
+    current = observations.loc[is_current, keys + ["tag_at", "seats"]]
+    current = current.rename(columns={"tag_at": "feature_observed_at", "seats": "current_seats"})
+    previous = observations.loc[~is_current, keys + ["tag_at", "seats"]]
+    previous = previous.rename(columns={"tag_at": "previous_observed_at", "seats": "previous_seats"})
+    matched = pd.merge_asof(
+        anchors, current, by=keys, left_on="prediction_time", right_on="feature_observed_at",
+    )
+    matched = pd.merge_asof(
+        matched, previous, by=keys, left_on="prediction_time", right_on="previous_observed_at",
+    )
+    matched = matched.astype({"current_seats": "Int64", "previous_seats": "Int64"})
+    matched["seat_delta"] = matched["current_seats"] - matched["previous_seats"]
+    features = snapshots.merge(
+        matched.drop(columns="prediction_time"), on=keys, how="left", validate="one_to_one",
+    )
+    features["time_bucket"] = features["prediction_time"].dt.floor("30min").dt.strftime("%H:%M")
+    return features
+
+
+def build_tables(archives, stations_day):
+    target, stations = station_map(stations_day, "6002")
+    _, actual_stations = station_map(stations_day, "6002", actual_stops_only=True)
+    if target != TARGET_SEQUENCE or stations.get(TARGET_STATION_ID) != TARGET_SEQUENCE:
+        raise ValueError("6002번 예솔초의 정류장 ID와 순번이 일치하지 않습니다.")
+    actual_sequences = set(actual_stations.values())
+    distances = {
+        seq: sum(seq < other <= target for other in actual_sequences)
+        for seq in sorted(actual_sequences) if seq < target
+    }
+    tags, _ = read_tags(archives / "노선별 자료_2026.zip", route_id=ROUTE_ID)
+    event_rows, snapshot_rows, tag_rows = [], [], []
+    with ZipFile(archives / "운행기록표_2026.zip") as archive:
+        for member in sorted(archive.namelist()):
+            match = REPORT_FILE.search(member)
+            if match is None or match[1] != ROUTE_ID:
+                continue
+            day_key = match[2]
+            day = date.fromisoformat(f"{day_key[:4]}-{day_key[4:6]}-{day_key[6:]}")
+            if day.month > 10 or day.weekday() >= 5:
+                continue
+            report = list(csv.reader(io.StringIO(archive.read(member).decode("cp949"))))
+            evidence = DayEvidence(tags[ROUTE_ID, day_key], report, stations, target)
+            _, arrivals, _ = evidence.slots[target]
+            vehicles = [evidence.vehicle(col) for col in range(len(arrivals))]
+            recovered = recover_target_tags(evidence, vehicles)
+            for column, arrival in enumerate(arrivals):
+                core = in_morning(arrival)
+                if not core:
+                    lo, hi = target_bounds(evidence, column)
+                    if arrival is not None or column not in recovered or not (in_morning(lo) and in_morning(hi)):
+                        continue
+                event = build_event(day, member, evidence, column, distances, recovered.get(column))
+                event_rows.append(event)
+                if core:
+                    for sequence in PREDICTION_STOPS:
+                        row, records = snapshot_records(day, event, evidence, column, sequence, distances[sequence])
+                        snapshot_rows.append(row)
+                        tag_rows.extend(records)
+
+    if not snapshot_rows:
+        raise ValueError("가공 범위에 해당하는 6002번 운행이 없습니다.")
+    events = pd.DataFrame(event_rows)
+    events = events.astype(dict.fromkeys((
+        "target_dwell_seconds", "tag_seats", "tag_full_label", "inferred_full", "last_zero_station_seq",
+        "last_zero_stops_before", "last_zero_elapsed_seconds", "last_pre_target_station_seq",
+        "last_pre_target_seats", "reversal_zero_station_seq", "reversal_positive_station_seq",
+        "reversal_positive_seats", "same_trip_stop_14_seats",
+    ), "Int64"))
+    if not events["event_id"].is_unique:
+        raise ValueError("운행기록표에 중복된 회차가 있습니다.")
+    return events, build_features(snapshot_rows, tag_rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archives", type=Path, required=True)
+    parser.add_argument("--stations-day", type=Path, default=Path("data/2026-12-03"))
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error("--output은 새 디렉터리여야 합니다.")
+    events, features = build_tables(args.archives, args.stations_day)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.output.parent) as temp_dir:
+        staging = Path(temp_dir) / "output"
+        staging.mkdir()
+        events.to_csv(staging / "arrival_events.csv", index=False)
+        features.to_csv(staging / "prediction_features.csv", index=False)
+        staging.rename(args.output)
+    core = events[events["core_arrival_window"]]
+    print(core.groupby(["split", "label_source"]).size().to_string())
+    print(f"기본 운행 {len(core)}회, 추가 검토 운행 {len(events) - len(core)}회, 입력 {len(features)}행")
+    print(f"보조 연결 {events['tag_match_method'].eq('bounded_window').sum()}회")
+    print(f"추정 후보 B/C/D: {core[['candidate_b', 'candidate_c', 'candidate_d']].sum().tolist()}")
+    print(f"저장 위치 {args.output}")
+
+
+if __name__ == "__main__":
+    main()

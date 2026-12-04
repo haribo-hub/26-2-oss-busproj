@@ -37,7 +37,7 @@ def event_for(evidence, column=0, day=SERVICE_DAY):
 
 
 def snapshot(evidence, sequence):
-    row, tags = snapshot_records(SERVICE_DAY, event_for(evidence), evidence, 0, sequence, DISTANCES[sequence])
+    row, tags = snapshot_records(SERVICE_DAY, event_for(evidence), evidence, 0, sequence, DISTANCES)
     return build_features([row], tags).iloc[0]
 
 
@@ -154,6 +154,23 @@ class PrepareBusHistoryTests(unittest.TestCase):
         self.assertEqual(snapshot_row["current_seats"], 3)
         self.assertEqual(snapshot_row["previous_seats"], 7)
         self.assertEqual(snapshot_row["seat_delta"], -4)
+        self.assertEqual(snapshot_row["previous_station_seq"], 9)
+        self.assertEqual(snapshot_row["previous_observed_at"].strftime("%H:%M:%S"), "07:03:05")
+        self.assertEqual(snapshot_row["weekday"], 4)
+        self.assertEqual(snapshot_row["seat_observation_age_seconds"], 10)
         earlier = snapshot(make_example(prior + [(11, 0, 5, 0), (13, 0, 5, 4)]), 10)
         pd.testing.assert_series_equal(snapshot_row, earlier)
-        self.assertTrue(pd.isna(snapshot(make_example(prior), 11)["current_seats"]))
+        missing = snapshot(make_example(prior), 11)
+        self.assertTrue(pd.isna(missing["current_seats"]))
+        self.assertTrue(pd.isna(missing["seat_delta"]))
+        self.assertEqual(missing["previous_station_seq"], 10)
+        self.assertEqual(missing["previous_seats"], 3)
+        self.assertEqual(missing["seat_observation_age_seconds"], 70)
+
+    def test_missing_departure_does_not_use_tags_or_create_time_features(self):
+        prior = [(8, 0, 5, 9), (9, 0, 5, 7), (10, 0, 5, 5)]
+        missing = snapshot(make_example(prior, ((10, "출발"),)), 10)
+        self.assertEqual(missing["input_missing_reason"], "departure_time_unavailable")
+        for name in ("prediction_time", "current_seats", "previous_station_seq",
+                     "previous_observed_at", "weekday", "seat_observation_age_seconds"):
+            self.assertTrue(pd.isna(missing[name]), name)

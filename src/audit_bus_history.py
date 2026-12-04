@@ -1,14 +1,9 @@
-"""2026년 1~10월 6002·M4137 연구 표를 원본 ZIP에서 다시 계산한다."""
+"""기존 과거 좌석 조사에서 쓰인 ZIP 파싱과 회차 연결 규칙."""
 
-import argparse
 from collections import Counter, defaultdict
-import csv
-from datetime import date
-import io
 import json
 from pathlib import Path
 import re
-from statistics import median, quantiles
 from zipfile import ZipFile
 
 ROUTE_NAMES = {"233000136": "6002", "234001622": "m4137"}
@@ -33,20 +28,6 @@ def clock_seconds(value):
 
 def in_morning(seconds):
     return seconds is not None and MORNING_START <= seconds < MORNING_END
-
-
-def seat_band(seats):
-    if seats is None:
-        return "unknown"
-    if seats == 0:
-        return "zero"
-    return "1_to_5" if seats <= 5 else "6_or_more"
-
-
-def seats_outcome(seats):
-    if seats is None:
-        return "unlinked"
-    return "zero" if seats == 0 else "positive"
 
 
 def read_tags(path, route_id=None):
@@ -225,162 +206,3 @@ class DayEvidence:
             points[sequence] = records
             last_tag = records[-1][0]
         return points
-
-
-def audit_day(data, day, target, tags, evidence):
-    counts = data["counts"]
-    counts["report_days"] += 1
-    weekday = day.weekday() < 5
-    counts["weekday_reports"] += weekday
-    sid, arrivals, departures = evidence.slots[target]
-    goal_zeros = {(v, t) for s, seq, v, t, n in tags if (s, seq, n) == (sid, target, 0)}
-    counts["target_raw_zeros"] += len(goal_zeros)
-    if weekday:
-        counts["weekday_raw_zeros"] += len(goal_zeros)
-        counts["weekday_tag_window_zeros"] += sum(in_morning(t) for _, t in goal_zeros)
-    linked_zero_tags = {}
-    fallback = defaultdict(set)
-    _, previous_arrivals, previous_departures = evidence.slots[target - 1]
-    _, next_arrivals, next_departures = evidence.slots[target + 1]
-    for column, (arrival, departure) in enumerate(zip(arrivals, departures)):
-        vehicle = evidence.vehicle(column)
-        points = evidence.seats(column, vehicle)
-        target_tags = points.get(target, [])
-        for tag, seats in target_tags:
-            if seats == 0:
-                if (vehicle, tag) in linked_zero_tags:
-                    raise ValueError("동일한 목표 0석 태그가 두 회차에 연결되었습니다.")
-                linked_zero_tags[vehicle, tag] = arrival
-        if not weekday:
-            continue
-        if arrival is None and in_morning(departure):
-            counts["missing_arrival_departure_in_window"] += 1
-        before = previous_departures[column]
-        if before is None:
-            before = previous_arrivals[column]
-        after = next_arrivals[column]
-        if after is None:
-            after = next_departures[column]
-        if arrival is None and departure is None and in_morning(before) and in_morning(after) and before <= after:
-            counts["missing_both_neighbours_in_window"] += 1
-        if not in_morning(arrival):
-            continue
-        counts["window_trips"] += 1
-        counts["arrival_in_window_missing_departure"] += departure is None
-        if departure is None and vehicle and next_arrivals[column] is not None:
-            prior_points = sum(seq < target for seq in points)
-            if prior_points >= 2:
-                for tag, seats in evidence.readings[sid, target, vehicle]:
-                    if seats == 0 and arrival <= tag < next_arrivals[column]:
-                        fallback[vehicle, tag].add(column)
-
-        current = target_tags[0][1] if target_tags else None
-        outcome = seats_outcome(current)
-        counts[outcome] += 1
-        data["duration"][outcome]["trips"] += 1
-        if departure is not None and departure >= arrival:
-            data["duration"][outcome]["seconds"].append(departure - arrival)
-        before_tags = [(t, n) for seq, values in points.items() if seq < target for t, n in values if t < arrival]
-        prior_stop = [(t, n) for t, n in points.get(target - 1, []) if t < arrival]
-        latest_before = max(before_tags, default=(None, None))[1]
-        immediate_before = max(prior_stop, default=(None, None))[1]
-        data["immediate_before"][seat_band(immediate_before)][outcome] += 1
-        data["last_before"][seat_band(latest_before)][outcome] += 1
-        if current is None:
-            after_tags = [(t, n) for t, n in points.get(target + 1, []) if departure is not None and t >= departure]
-            next_seats = min(after_tags, default=(None, None))[1]
-            pair = seats_outcome(latest_before) + "/" + seats_outcome(next_seats)
-            data["unlinked_brackets"][pair] += 1
-        else:
-            counts["first_zero"] += current == 0
-            counts["last_zero"] += target_tags[-1][1] == 0
-            counts["min_zero"] += min(n for _, n in target_tags) == 0
-            counts["multiple_target_tags"] += len(target_tags) > 1
-            if immediate_before is not None:
-                data["immediate_pairs_by_month"][day.month][outcome] += 1
-
-    if not weekday:
-        return
-    for tag in goal_zeros:
-        if tag in linked_zero_tags:
-            counts["linked_weekday_zeros"] += 1
-            arrival = linked_zero_tags[tag]
-            counts["linked_arrival_window_zeros"] += in_morning(arrival)
-            counts["tag_inside_arrival_outside"] += in_morning(tag[1]) and not in_morning(arrival)
-            counts["arrival_inside_tag_outside"] += in_morning(arrival) and not in_morning(tag[1])
-        else:
-            counts["unlinked_weekday_zeros"] += 1
-            counts["unlinked_tag_window_zeros"] += in_morning(tag[1])
-            counts["fallback_zero_candidates"] += len(fallback[tag]) == 1
-
-
-def duration_stats(data, keys):
-    trips = sum(data[key]["trips"] for key in keys)
-    seconds = [s for key in keys for s in data[key]["seconds"]]
-    return {
-        "trips": trips,
-        "valid": len(seconds),
-        "median": median(seconds) if seconds else None,
-        "middle_half": quantiles(seconds, n=4, method="inclusive")[::2] if len(seconds) > 1 else None,
-        "at_most_15_seconds": sum(s <= 15 for s in seconds),
-    }
-
-
-def analyze(archives, stations_day):
-    tags, raw_zeros = read_tags(archives / "노선별 자료_2026.zip")
-    station_maps = {rid: station_map(stations_day, name) for rid, name in ROUTE_NAMES.items()}
-    reports = {}
-    for name in ROUTE_NAMES.values():
-        reports[name] = {
-            "counts": Counter(),
-            "duration": defaultdict(lambda: {"trips": 0, "seconds": []}),
-            "immediate_before": defaultdict(Counter),
-            "last_before": defaultdict(Counter),
-            "unlinked_brackets": Counter(),
-            "immediate_pairs_by_month": defaultdict(Counter),
-        }
-    with ZipFile(archives / "운행기록표_2026.zip") as archive:
-        for member in sorted(archive.namelist()):
-            match = REPORT_FILE.search(member)
-            if match is None:
-                continue
-            route, day = match.groups()
-            parsed_day = date.fromisoformat(f"{day[:4]}-{day[4:6]}-{day[6:]}")
-            if parsed_day.month > 10:
-                continue
-            report = list(csv.reader(io.StringIO(archive.read(member).decode("cp949"))))
-            target, stations = station_maps[route]
-            daily_tags = tags[route, day]
-            audit_day(reports[ROUTE_NAMES[route]], parsed_day, target, daily_tags,
-                      DayEvidence(daily_tags, report, stations, target))
-    for route, name in ROUTE_NAMES.items():
-        result = reports[name]
-        result["raw_zero_rows"] = sum(raw_zeros[route].values())
-        result["raw_zeros_by_station_hour"] = [
-            {"sequence": seq, "station_id": sid, "tag_hour": hour, "zero_rows": total}
-            for (seq, sid, hour), total in sorted(raw_zeros[route].items())
-        ]
-        duration = result["duration"]
-        result["duration"] = {
-            "unlinked": duration_stats(duration, ["unlinked"]),
-            "linked": duration_stats(duration, ["zero", "positive"]),
-            "zero": duration_stats(duration, ["zero"]),
-        }
-        by_month = result["immediate_pairs_by_month"]
-        result["immediate_pairs_by_split"] = {
-            label: dict(sum((by_month[m] for m in months), Counter()))
-            for label, months in (("train", range(1, 7)), ("validation", (7, 8)), ("test", (9, 10)))
-        }
-    return reports
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archives", type=Path, default=Path.home() / "Downloads")
-    parser.add_argument("--stations-day", type=Path, default=Path("data/2026-12-03"))
-    args = parser.parse_args()
-    print(json.dumps(analyze(args.archives, args.stations_day), ensure_ascii=False, indent=2))
-
-
-if __name__ == "__main__":
-    main()

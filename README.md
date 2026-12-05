@@ -1,10 +1,12 @@
 # 6002번 광역버스 만석 위험 안내
 
-숭실대학교 2026-2 오픈소스기초설계 02분반 10팀 프로젝트다. 목표는 한 방향·한 목표 정류장의 도착 시 API 잔여 좌석이 0석일 위험을 안내하는 것이다. 개인의 실제 탑승 성공을 예측하지 않는다.
+숭실대학교 2026-2 오픈소스기초설계 02분반 10팀 프로젝트다. 예솔초에서 기다리는 승객에게 다음으로 도착할 6002번 강남행 차량의 현재 정보와 도착 시 만석 위험을 안내한다. 차량 선택·갱신·전환, 예측 보류, 공통 인터페이스와 발표 범위는 [서비스 설계 기준서](docs/service-design.md)에서 관리한다.
 
 ## 현재 상태
 
-2026-11-22 재조회에서 버스노선·버스위치정보·버스도착정보 API가 모두 정상 응답했다. 6002번 동탄2차고지 → 신분당선강남역(중) 방면의 목표 정류장은 예솔초.호반2차.대원2차다. 도착정보와 위치정보에서 접근 차량 두 대를 연결했고, 그중 한 대가 11번에서 12번 정류장으로 진행하는 것을 확인했다. 이번 표본에서 목표 도착 순간의 좌석은 관측되지 않아 평가용 정답은 0건이다.
+2026-12-04 기준 원격 `main` `39e3282`에는 단건 API 조회, 12번 첫 출발 B1 평가기, 가상 웹 화면, 12월 3~4일 실측 자료, scikit-learn 공식 예제의 Ubuntu 재현 기록이 병합돼 있다. 위치 반복 수집은 [PR #8](https://github.com/leseok/26-2-oss-busproj/pull/8), 과거 STEP 4 가공기는 [PR #16](https://github.com/leseok/26-2-oss-busproj/pull/16)의 미병합 작업이다. 아래 명령은 해당 코드가 있는 작업 트리에서 실행한다.
+
+12월 7일 발표 전 필수 구현은 다음 차량 선택·관측마다 갱신·차량 전환, 두 기준선과 공통 로지스틱 회귀, pandas 학습 데이터 통합, 관측만/추정 추가 학습 비교, 웹 연동, 실측 재생, Ubuntu 실행 검증이다. 실시간 API 연동이 불안정하면 동일한 예측·웹 경로에서 실제 수집 기록을 재생한다. STEP 4의 가공 완료와 서비스 연동·실측 성능 검증은 별도 상태로 관리한다. [발표 완료 기준](docs/service-design.md#담당과-12월-7일-발표-완료-기준)
 
 ## 시작하기
 
@@ -13,6 +15,53 @@
 ~~~bash
 python3 -m unittest discover -s tests -v
 ~~~
+
+## B · 현재 좌석 기준선 평가
+
+이 오프라인 평가기의 고정 비교 시점은 강남행 6002번의 **12번 베라체아파트 첫 출발 관측**이다. 이 시점에 13번 예솔초.호반2차.대원2차 도착 시 만석 여부를 예측한다. 순번 12 출발 시 잔여 좌석이 0석이면 만석, 양의 정수이면 비만석으로 예측한다. 잔여 좌석이 누락되거나 유효한 정수가 아니면 그 운행은 보류한다. 나중에 받은 좌석값으로 첫 예측을 바꾸지 않는다.
+
+오프라인 평가기의 JSON 배열에는 **운행당 한 건**을 넣는다. `trip_id`는 운행일·방향·회차로 구분한 식별자이고, `vehicle_id`는 차량 식별자다. `before`에는 관측 객체 하나 또는 같은 운행·차량·노선·운행일의 도착 전 관측 목록을 넣는다. `observed_at`은 시간대를 포함한 **응답 수신 시각**이다. 평가기는 목록 순서와 관계없이 `station_sequence`가 정수 12이고 `stateCd`가 2(출발)인 관측 중 수신 시각이 가장 이른 것을 사용한다. 상태 코드는 정수 또는 문자열(`2` 또는 `"2"`)로 받을 수 있다.
+
+아래 가상 운행에서는 08:00에 순번 12에서 2석으로 출발을 관측하고, 08:03에 목표 정류장에서 0석으로 도착을 확인했다.
+
+~~~json
+[
+  {
+    "before": {
+      "trip_id": "demo-20261123-out-1", "vehicle_id": "demo-bus",
+      "route_id": "233000136", "station_sequence": 12, "stateCd": 2,
+      "observed_at": "2026-11-23T08:00:00+09:00", "remaining_seats": 2
+    },
+    "arrival": {
+      "trip_id": "demo-20261123-out-1", "vehicle_id": "demo-bus",
+      "route_id": "233000136", "station_id": "233002421", "station_sequence": 13, "stateCd": 1,
+      "observed_at": "2026-11-23T08:03:00+09:00", "remaining_seats": 0
+    },
+    "arrival_verified": true
+  }
+]
+~~~
+
+예시를 `/tmp/seat-demo.json`에 저장하고 저장소 루트에서 실행한다.
+
+~~~bash
+python3 -m src.seat_baseline /tmp/seat-demo.json
+~~~
+
+이 예시의 예상 출력에서 `scored_runs`와 `full_misses`는 각각 1이다. 출발 때 2석이라 비만석을 예측했지만, 도착 때는 0석이었다. 두 API 좌석값을 대조한 `seat_matches`는 0, `seat_mismatches`는 1이다. `full_abstentions`와 `missing_departure_runs`는 모두 0이다.
+
+**A와 도착을 검토하는 방법**
+
+1. 성공한 API 응답의 운행일(한국 시각)·노선·방향·차량·정류장 순서로 같은 운행을 연결한다. 같은 차량이 다시 운행한 기록은 새 운행으로 분리한다.
+2. 목표 정류장 ID `233002421`, 정수 순번 13, `stateCd` 1 또는 `"1"`(도착)을 확인한다. 순번 12 출발보다 나중에 같은 운행일·노선·운행·차량에서 수신한 관측이어야 한다. A·B가 이를 검토해 `arrival_verified`를 `true`로 표시하고 유효한 도착 좌석값이 있으면 평가용 정답으로 쓴다. 12번에서 14번으로 건너뛰거나 도착 목록에서 사라졌다면 `arrival`을 `null`로 둔다. `stateCd`가 빠진 과거 기록만으로는 출발이나 도착을 확인할 수 없다. 원시 자료는 팀이 승인한 경로에서 대조한다.
+
+**평가 결과 읽기**
+
+- `missing_departure_runs`는 강남행 운행을 식별했지만 순번 12 출발을 관측하지 못한 운행 수다. 도착 기록만 있으면 `before`를 `null`로 둔다. 안내율과 보류율의 분모인 `eligible_runs`에는 순번 12 출발을 관측한 고유 운행만 들어간다. 안내율은 `guided_runs / eligible_runs`, 보류율은 `abstained_runs / eligible_runs`다.
+- `verified_labels`는 대상 출발을 관측한 운행 중 도착 정답을 확인한 건수다. 이 중 출발 좌석이 불명이라 예측을 보류했고 실제로는 만석이었던 건수는 `full_abstentions`에 집계한다.
+- `scored_runs`는 출발 좌석과 도착 정답이 모두 있는 운행 수다. 이 운행들에서 만석 놓침(`full_misses`)과 오경보(`false_alarms`)를 세며, `accuracy`는 만석 여부를 맞힌 건수를 `scored_runs`로 나눈 값이다. `seat_matches`와 `seat_mismatches`는 같은 운행들에서 출발과 도착의 잔여 **좌석 수**가 각각 일치하거나 다른 건수다. 예를 들어 2석에서 1석이 되면 비만석 예측은 맞고 좌석 수는 다르다. 비율의 분모가 0이면 결과는 `null`이다.
+
+11월 22일 표본에는 평가용 도착 정답이 0건이었다. 최신 검증 자료와 과거 카드 태그 학습·실측 평가의 범위는 [서비스 설계 기준서](docs/service-design.md#정답과-평가)를 참고한다. 자전거 대여 수요를 사용한 [scikit-learn 공식 예제의 Ubuntu 재현 기록](docs/sklearn-reproduction.md)은 별도로 확인할 수 있다.
 
 ## 실제 API 조회
 
@@ -42,17 +91,24 @@ python3 -m src.probe_api --help
 
 JSON 저장 성공은 API 업무 결과의 성공이나 도착 정답 검증을 의미하지 않는다. 도구는 반복 수집, 운행 연결, 학습, 만석 판정을 하지 않는다. 수집 주기와 호출 한도는 서비스별 승인 내역을 확인한 뒤 정한다.
 
+## 6002번 과거 카드 태그 가공
+
+예솔초 도착 시각이 2026년 1~10월 월~금 07:00 이상 09:00 미만(KST)인 6002번 강남행을 가공한다. [경기도 원자료](https://www.data.go.kr/data/15178764/fileData.do)의 `노선별 자료_2026.zip`, `운행기록표_2026.zip`을 같은 폴더에 두고, 보관한 6002번 경유 정류장 응답을 `data/2026-12-03/6002/`에 둔다. 공개 ZIP이 있는 작업 트리에서는 아래처럼 경유 정류장 자료를 준비할 수 있다. Ubuntu에서 아래 절차로 STEP 4 가공을 재현할 때는 PR #16의 `d8a493c` 또는 그 변경이 포함된 코드를 사용한다.
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install pandas==2.2.3
+mkdir -p data/2026-12-03/6002
+unzip -j -n data/live_validation/2026-12-03.zip '2026-12-03/6002/stations_*.json' -d data/2026-12-03/6002
+python -m src.prepare_bus_history --archives ~/Downloads --output data/processed/6002/step4_2026_local
+~~~
+
+다시 가공할 때는 `--output`에 새 디렉터리를 지정한다. 학습에는 PR #16에 게시된 `step4_2026/prediction_features.csv`와 `step2_2026/arrival_events.csv`를 사용한다. STEP 4는 예솔초 전 실제 정차 지점 11곳의 18,326개 후보 행이며 사건 CSV는 1,670행이다. 기존 10·11·12번 특징은 초기 비교에 쓴다. 파일 해시·필드·조인 예제는 [STEP 4 인계 명세](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/data/processed/6002/step4_2026/README.md)를 참고한다. [pandas 공식 예제 재현 기록](https://github.com/leseok/26-2-oss-busproj/blob/d8a493c/docs/pandas-reproduction.md)에는 당시 실행 결과가 있다.
+
 ## 팀 역할과 협업
 
-아래는 역할 분담 가안이다. 팀 미팅에서 담당자를 정하고, 작업 범위와 완료 조건을 GitHub 이슈에 기록한다.
-
-| 역할 | 첫 작업 |
-| --- | --- |
-| A · 수집 | 같은 차량의 도착 전 관측과 목표 정류장 도착 시 좌석을 수집한다. |
-| B · 검증·예측 | A와 도착 기록을 검증하고 현재 좌석 기준선과 비교 평가를 준비한다. |
-| C · 웹·통합 | 가상 데이터로 HTML·CSS 반응형 웹 화면을 만들고, 현재 좌석·확인 시각·예측 보류 사유를 표시한다. |
-
-작업 브랜치, 리뷰 및 병합 절차는 [AGENTS.md](AGENTS.md)를 따른다.
+역할 가안과 완료 조건은 [서비스 설계 기준서](docs/service-design.md#담당과-12월-7일-발표-완료-기준), 기존 입력에서 웹 결과까지의 연결은 [A·B·C 연동 인계](docs/integration-handoff.md)를 참고한다. 팀 미팅에서 담당과 공통 계약을 확인하고, 브랜치·리뷰·병합에는 [AGENTS.md](AGENTS.md)를 따른다.
 
 ## 자료 공유 범위
 

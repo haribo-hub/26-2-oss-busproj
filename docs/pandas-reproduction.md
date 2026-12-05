@@ -1,5 +1,17 @@
 # pandas 공식 예제 재현과 6002번 과거 데이터 가공
 
+## pandas 선정 이유와 대안
+
+같은 6002번 운행에서도 정류장별 카드 태그 시각과 운행기록표의 출발 시각은 다르다. 필요한 연산은 정류장별 출발 시각까지 확인된 마지막 유효 태그를 찾고, 관측된 0석과 빈칸을 함께 보존하는 것이다. pandas를 선택한 이유는 시간 기준 결합, 결측이 있는 정수 열, 결과 키 검사를 같은 표에서 처리할 수 있기 때문이다.
+
+| 방법 | 팀 작업에 적용할 때의 차이 |
+| --- | --- |
+| pandas `merge_asof` | 회차·예측 지점별 시점 결합을 두 번 수행하고, 결과를 `Int64` 좌석 열과 키 유일성 검사에 연결한다. 공식 거래·호가 예제와 팀의 회귀 테스트로 각각 동작을 확인했다. [시간 결합 문서](https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.merge_asof.html) |
+| Polars `join_asof` | 그룹과 정렬된 시각으로 이전 값을 찾는 결합을 지원한다. 이 가공기를 Polars로 옮기려면 키별 정렬, 결측 표현, 기존 CSV의 값 보존을 다시 확인해야 한다. [Polars 시간 결합 문서](https://docs.pola.rs/api/python/stable/reference/dataframe/api/polars.DataFrame.join_asof.html) |
+| Python 표준 라이브러리 | 현재도 ZIP·CSV 읽기에 사용한다. 같은 일을 이 방식으로 이어 가면 시각이 같은 경우와 결측을 포함한 그룹별 최근 관측 탐색, 결과 키 검사를 팀 코드에서 직접 구현해야 한다. [팀의 원본 읽기 코드](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L315-L353) |
+
+비교 기준은 가공에 필요한 기능과 팀이 검증해야 하는 구현 범위다.
+
 ## 공식 예제 실행
 
 macOS 27.2.1 arm64의 번들 Python 3.12.14, pandas 2.2.3, NumPy 2.3.5에서 실행했다. 로컬 VMware Fusion의 `vmrun -T fusion list`가 시작 오류를 반환해 Ubuntu에서는 실행하지 못했다. Ubuntu에서는 README의 가상환경을 활성화한 뒤 같은 명령을 사용한다.
@@ -43,31 +55,57 @@ PY
 
 ## 라이브러리와 팀 코드의 역할
 
-거래·호가 예제는 같은 종목에서 거래 당시까지 나온 마지막 호가를 선택한다. 팀 코드는 회차가 확인된 태그를 준비한 뒤 `merge_asof`로 각 출발 시각까지 현재 정류장의 최신 태그와 더 앞 정류장의 최신 태그를 각각 찾는다. 날짜, 방향, 차량, 회차, 정차 구간은 먼저 팀 규칙으로 확인한다.
+아래 연결은 pandas **v2.2.3**과 PR #16의 **STEP 4 `d8a493c`** 기준이다. 라이선스는 BSD 3-Clause다. [pandas 원본과 라이선스](https://github.com/pandas-dev/pandas/blob/v2.2.3/LICENSE) · [팀의 `build_features()`](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L272-L312)
 
-`groupby()`는 동일 운행이나 날짜 구간별 집계에 적합하다. `ffill()`을 쓰면 정렬된 같은 회차의 보조 열에 직전 값을 전파할 수 있다. 현재 좌석 열에 적용하면 한신더휴의 0석이 누락된 베라체의 관측처럼 보인다. 이 가공기는 관측 빈칸을 보존하고, 직전 유효값은 별도 열로 읽는다.
+| pandas 원본 모듈 | 팀 코드와 연결되는 지점 |
+| --- | --- |
+| `pandas/core/reshape/merge.py`, `pandas/_libs/join.pyx` | 앞 파일은 `merge_asof` API와 결합 조건을, 뒤 파일은 실제 매칭 연산을 구현한다. 팀의 `build_features()`는 `merge_asof`를 두 번 호출한 뒤 `DataFrame.merge(how="left", validate="one_to_one")`로 전체 후보 행에 결과를 붙인다. 이때 두 표의 회차·예측 지점 키가 각각 유일한지 검사한다. [병합 API 소스](https://github.com/pandas-dev/pandas/blob/v2.2.3/pandas/core/reshape/merge.py) · [하위 결합 연산](https://github.com/pandas-dev/pandas/blob/v2.2.3/pandas/_libs/join.pyx) |
+| `pandas/core/arrays/integer.py` | 결측을 허용하는 정수 배열을 정의한다. `build_features()`는 현재·이전 좌석을 `Int64`로 변환해 정수 0과 결측을 구분하고 두 값이 있을 때 좌석 변화량을 계산한다. [결측 정수 소스](https://github.com/pandas-dev/pandas/blob/v2.2.3/pandas/core/arrays/integer.py) |
+| `pandas/core/groupby/`, `pandas/tests/reshape/merge/` | 그룹 단위 집계와 값 전파, 시간 결합 테스트의 위치다. 팀 가공기는 결과 집계에 `groupby()`를 사용하고, `GroupBy.ffill` 공식 예제로 값 전파의 의미를 확인했다. [그룹 연산 소스](https://github.com/pandas-dev/pandas/blob/v2.2.3/pandas/core/groupby/groupby.py) · [시간 결합 원본 테스트](https://github.com/pandas-dev/pandas/blob/v2.2.3/pandas/tests/reshape/merge/test_merge_asof.py) |
 
-pandas v2.2.3 저장소의 `pandas/core/reshape/merge.py`에는 시간 기준 병합 API가, `pandas/core/groupby/`에는 그룹 연산이 있다. `pandas/_libs/`는 하위 연산, `pandas/tests/`는 기능 검증, `doc/`는 공식 문서를 관리한다. 배포 라이선스는 BSD 3-Clause다. 팀의 추가 로직은 실제 차량과 회차 확인, 공란 시각의 보조 구간, A~D와 라벨 출처, 시간순 분할, 출발 시점의 입력 생성이다. [pandas v2.2.3 소스](https://github.com/pandas-dev/pandas/tree/v2.2.3) · [라이선스](https://github.com/pandas-dev/pandas/blob/v2.2.3/LICENSE)
+### `merge_asof`에 전달하는 회차·정류장·시점 조건
+
+거래·호가 예제에서 왼쪽의 거래 한 건에 같은 종목의 마지막 호가를 붙인다. 기본값인 `direction="backward"`와 `allow_exact_matches=True`는 정렬된 오른쪽 표에서 왼쪽 시각과 **같거나 그보다 이른** 시각 중 가장 늦은 행을 선택한다. `by`에 지정한 그룹 키도 일치해야 하며 후보가 없으면 왼쪽 행에 빈칸이 남는다. [pandas 동작 명세](https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.merge_asof.html)
+
+1. **회차 확인.** `snapshot_records()`는 6002번 강남행 운행기록표의 출발 시각을 기준으로 `DayEvidence.vehicle_at()`을 호출한다. 현재 지점까지의 정류장 중 정류장 ID·순번·정차 시간창이 맞는 두 곳 이상에서 근거가 쌓인 차량 후보가 한 대여야 한다. `event_id`는 기록표 파일명과 운행 열로 회차를 식별한다. 후보가 불명확하거나 다른 회차와 태그가 경합하면 해당 근거는 입력에서 빠진다. [운행·정차 근거 코드](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/audit_bus_history.py#L140-L208)
+2. **정류장 조건.** `build_features()`는 `by=["event_id", "prediction_station_seq"]`로 묶는다. 첫 번째 결합에는 예측 지점과 같은 순번의 유효 태그를, 두 번째 결합에는 같은 회차에서 순번이 더 앞선 실제 정차 지점의 유효 태그를 넣는다. 각각 `current_seats`와 `previous_seats`가 된다. [팀의 두 시점 결합](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L272-L300)
+3. **시점 조건.** 왼쪽은 운행기록표의 출발 시각 `prediction_time`, 오른쪽은 유효 태그의 관측 시각이다. 양쪽을 KST 시각으로 정리하고 시각순으로 정렬한 뒤 결합한다. 앞 단계에서도 해당 정류장의 도착~출발 구간과 예측 시각까지의 태그만 넘긴다. 출발 시각이 비거나 목표 도착 시각과 같거나 늦으면 입력 시각을 비워 두며, 마지막 왼쪽 결합에서 후보 행은 보존한다. [예측 시점 생성과 결과 결합](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L242-L312)
+
+### 대표 회귀 사례 · 11번 현재 좌석 미관측
+
+기존 `test_delta_uses_last_earlier_stop_without_filling_current`의 가상 운행에서 **10번 창의고의 마지막 태그는 3석**, **11번 한신더휴의 현재 태그는 미관측**이다. 같은 회차의 정류장별 현재 좌석 열에 `GroupBy.ffill`을 적용한다고 가정하면 10번의 3석이 11번의 현재값으로 들어간다. 그 값으로 변화량을 계산하면 `3 - 3 = 0`이 되어, 두 지점 사이의 좌석 변화까지 확인한 것처럼 보인다. [기존 회귀 테스트](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/tests/test_prepare_bus_history.py#L151-L168) · [pandas 값 전파 동작](https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.core.groupby.DataFrameGroupBy.ffill.html)
+
+팀의 `build_features()`는 11번 행의 `current_seats`와 `seat_delta`를 빈칸으로 유지하고, `previous_seats=3`과 `previous_station_seq=10`을 보존한다. 두 열을 분리하면 **현재 판정에 필요한 관측의 유무**와 **변화량 계산에 쓸 수 있는 이전 근거**를 함께 표현할 수 있다. 이전 관측 시각을 이용해 계산한 경과 시간 **70초**도 기존 테스트가 확인했으며, 이 시간은 이전 관측의 나이를 나타낸다. [팀의 결합·변화량·경과 시간 계산](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L283-L312)
+
+1. **학습 입력 검증.** B2는 pandas 특징 CSV의 두 좌석 열에서 `-1`을 결측으로 정리하고, 두 값의 차이를 다시 계산한다. `fit_models()`는 유효한 `current_seats`가 있는 행을 먼저 고른 뒤 scikit-learn 파이프라인의 `fit()`을 호출한다. 따라서 이 가상 사례와 같은 행은 현재 좌석을 중앙값으로 채워 학습에 들어갈 여지가 없다. [B2 특징 검증](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/src/train_seat_model.py#L91-L119) · [학습 행 선별과 파이프라인](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/src/train_seat_model.py#L183-L213)
+2. **API 재생의 판정 보류.** 재생 경로에서는 STEP 5가 API 관측에서 현재·이전 좌석을 별도로 만들고 B2에 전달한다. 차량은 선택됐으나 현재 좌석 관측이 없는 경우, B2의 가상 입력 테스트는 현재 좌석 기준선과 로지스틱 회귀가 `unknown_current_seats`로 보류되는 것을 확인했다. 회귀 입력 검사는 `predict_proba()`보다 앞에 있고, `abstain()`은 판정과 점수를 `null`로 반환한다. 과거 시간대 기준선은 그 시간대의 자료로 별도 판단한다. [STEP 5 입력 생성](https://github.com/leseok/26-2-oss-busproj/blob/c741388f918a4e09604db64aabe095c6853f0492/src/live_bus_features.py#L382-L423) · [B2 판정·응답 코드](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/src/predict.py#L75-L159) · [B2 결측 테스트](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/tests/test_predict.py#L92-L99)
+3. **사용자 안내.** 재생기는 B2 결과를 JSONL에 기록한다. 웹은 선택 차량의 좌석이 `null`이면 **좌석 미상**, 관측값이 0이면 **0석**을 표시한다. 이 사유로 보류된 카드에는 **보류**와 현재 좌석 정보가 미상이라는 설명이 표시되고, 점수 칸에는 대시가 표시된다. [재생 결과 전달 코드](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/src/replay_seat_model.py#L143-L157) · [웹 좌석 표시](https://github.com/leseok/26-2-oss-busproj/blob/1de2028af5adc5710cdaf71cb10fb115f7dec3a0/app.js#L233-L249) · [웹 보류 사유](https://github.com/leseok/26-2-oss-busproj/blob/1de2028af5adc5710cdaf71cb10fb115f7dec3a0/app.js#L4-L15) · [판정 카드와 점수 표시](https://github.com/leseok/26-2-oss-busproj/blob/1de2028af5adc5710cdaf71cb10fb115f7dec3a0/app.js#L272-L306)
+
+이 사례의 팀 기여는 **pandas에서 보존한 관측의 의미를 모델 실행 조건과 화면 안내까지 이어 준 것**이다. 기존 근거는 PR #16의 가공 회귀 테스트, B2의 가상 보류 테스트와 Ubuntu 테스트 50개 통과, 웹에서 실측 판정 384건 로드 기록이다. 웹 리뷰에 따르면 그 실측 파일에서 선택 차량의 현재 좌석이 미상인 갱신은 0건이었다. 따라서 위 11번 사례의 근거는 가공·판정 테스트와 표시 코드이며, 384건은 실제 기록의 웹 연동을 확인한 범위다. [PR #16 검증](https://github.com/leseok/26-2-oss-busproj/pull/16) · [B2 Ubuntu 기록](https://github.com/leseok/26-2-oss-busproj/blob/a627cfb/docs/b2-model-evaluation.md#ubuntu-재현) · [웹 리뷰](https://github.com/leseok/26-2-oss-busproj/pull/23#pullrequestreview-6202035177) · [웹 수정 후 재생 확인](https://github.com/leseok/26-2-oss-busproj/pull/25)
 
 ## 데이터 가공과 B 인계
 
 1. 기존 ZIP 파서와 정류장·시간·차량 연결을 사용해 2026년 1~10월 월~금 07:00 이상 09:00 미만(KST) 6002번 예솔초 도착 회차를 읽는다.
 2. 목표 도착·출발 시각 일부가 없으면 확인된 목표 시각과 인접 정류장 시각으로 범위를 좁힌다. 앞선 두 곳의 일치 근거와 후보 회차의 유일성을 확인한 뒤 실제 태그를 연결한다. 도착 시각이 비어 있고 보조 구간 전체가 오전 범위에 들어오는 복구 행은 `core_arrival_window=False`로 보존한다.
 3. 관측 태그가 없는 기본 범위에서 B·C·D 후보를 계산한다. B는 직전 베라체가 0석이고 같은 회차의 이후 신안2차도 0석, C는 베라체의 마지막 유효 좌석이 0석, D는 예솔초 전 마지막 유효 좌석이 0석이다. C·D는 정차 시간이나 신안2차 관측 유무와 관계없이 평가한다. 0석 이후 새 양수가 확인되면 이전 0석 관측의 유지 가정이 끝난다.
-4. 창의고·한신더휴·베라체의 출발 시점마다 그 시점까지 쌓인 태그로 차량부터 확인한다. `merge_asof`로 특징을 만들고, 빈칸은 보류한다. 남은 정차 지점 수는 경유·미정차 지점을 건너뛰고 예솔초를 포함해 센다.
+4. 최초 가공은 10~12번 출발 시점을 사용했다. STEP 4는 실제 경유정류소 응답에서 예솔초 이전 실제 정차 지점을 골라 같은 방식을 적용한다. 예측 지점 하나마다 회차와 당시의 좌석 근거를 확인하고, 남은 정차 지점 수는 경유·미정차 지점을 건너뛰어 예솔초까지 센다. [STEP 4 후보 지점 생성 코드](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/src/prepare_bus_history.py#L315-L353)
 
 사건 표의 `tag_full_label`과 `inferred_full`을 합치기 전에 `train_a/b/c/d` 중 비교할 조건을 먼저 선택한다. `candidate_b/c/d`는 어느 기간에서든 후보 근거를 보여주기 때문에 학습 여부에는 `train_*`를 사용한다. `eval_observed`인 행에서 관측 태그만 채점한다. 전·후 관측과 추정 근거는 사건 표에 둔다.
 
 | B가 읽을 입력 | 값의 의미 |
 | --- | --- |
 | `current_seats` | 그 출발 시각까지 해당 정류장에서 마지막으로 관측한 태그 좌석 |
+| `previous_seats`, `previous_station_seq`, `previous_observed_at` | 같은 회차의 앞 정차 지점에서 확인한 마지막 유효 좌석과 그 위치·시각 |
 | `seat_delta` | 현재 좌석에서 더 앞 정류장의 마지막 유효 좌석을 뺀 값 |
-| `stops_left`, `time_bucket` | 예솔초까지 남은 정차 지점 수, 출발 시각의 KST 30분 구간 |
+| `stops_left`, `time_bucket`, `weekday` | 예솔초까지 남은 정차 지점 수, 출발 시각의 KST 30분 구간과 요일 |
+| `seat_observation_age_seconds` | 예측 시각과 확인된 좌석 관측 시각의 차이 |
 | `event_id`, `split`, `prediction_station_seq` | 라벨 연결, 날짜 분할, 지점별 비교에 사용 |
 
-과거 시간대 만석률은 B가 관측 태그의 학습 자료로 계산한다. 12번의 과거 태그와 B1의 실시간 첫 출발 응답은 관측 시점이 다르다. 기존 B1 JSON에 가상의 API 상태나 확인된 도착 라벨을 만들지 않는다. 한 가지 모델로 세 정류장을 비교할 때 같은 회차의 모든 행을 같은 날짜 분할에 두고, 운행 수와 입력 행 수를 함께 보고한다. 입력이 없는 행은 보류 분모에 남긴다.
+과거 시간대 만석률은 B가 관측 태그의 학습 자료로 계산한다. 12번의 과거 태그는 기록표 출발까지의 마지막 태그이고 B1의 기준은 실시간 API의 첫 출발 응답이다. 같은 회차의 모든 행은 같은 날짜 분할에 두고, 운행 수와 입력 행 수를 함께 보고한다. 입력이 없는 행은 보류 분모에 남긴다.
 
 ## 2026년 1~10월 원본 가공 결과
+
+다음은 최초 세 지점 가공과 예솔초 태그 보조 연결의 기록이다. 전체 접근 지점 확장의 전후 비교는 아래 STEP 4 검증에 있다.
 
 기존 정차 구간을 그대로 적용하면 기본 범위 1,666회에서 0석 28회, 양수 1,325회, 미연결 313회를 재현했다. 보조 연결로 양수 태그 5회를 복구했다. 도착 시각을 확인한 기본 범위에서 1회, 도착 시각이 비어 별도 보존한 운행에서 4회다.
 
@@ -90,9 +128,21 @@ D 후보의 마지막 0석 관측은 12번 18회, 11번 21회, 10번 1회였다.
 
 가상 회차를 포함한 최신 main 기반 저장소 테스트 38개가 통과했다. CSV에서는 회차·예측 지점 중복, 출발 시각 이후 관측의 입력 혼입, 관측·추정 라벨의 중복, 학습 범위 밖 추정 사용이 없는지 검사했다. 기존 1,353개 예솔초 태그 값이 보존됐음을 대조했고, 같은 원본을 별도 경로에 재가공했을 때 두 CSV가 바이트 단위로 같았다. 테스트와 원본 가공은 위 macOS 환경에서 실행했다.
 
-이 기록은 공식 과목 자료 19쪽의 OSS 조사·원본 재현·팀 통합·검증·실행 절차에 대한 근거다. 24쪽의 평가 예시에 연결하려면 팀원의 Ubuntu 재실행, A·B 교차 확인, 실측 예측 데모와 성능 비교 기록이 추가로 필요하다. [과목 자료 목록](../references/README.md) · [교수님 질의응답 학생 메모](../references/professor_notes.md)
-
 최종 검토에서 가공기가 아직 main에 없는 수집 모듈을 가져오는 문제가 확인됐다. 정류장 응답 읽기를 과거 가공 코드에서 수행해 의존성을 분리했다. 또한 같은 차량 ID가 겹치는 두 회차에 대응하는 경우 번호판 표기가 서로 달라도 한 태그를 양쪽 회차에 붙이지 않도록 처리했다. 예측 특징은 경쟁 회차 확인에도 예측 시각까지의 자료를 사용한다. 최신 main에 포함된 공개 정류장 ZIP에서 응답을 꺼내 원본 가공과 테스트를 실행했다.
+
+## STEP 4 범위 확대와 기존 결과 보존
+
+PR #16의 STEP 4는 같은 기본 운행 **1,666회**에 대해 예측 지점 후보를 확대했다. 앞 정차 지점의 순번, KST 요일, 좌석 관측 경과 시간 세 열을 추가해 이전 좌석의 근거와 예측 시점의 입력 상태를 확인할 수 있다. [STEP 4 전후 재검증 PR #16](https://github.com/leseok/26-2-oss-busproj/pull/16) · [고정 버전 입력 명세와 정류장별 가용성](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/data/processed/6002/step4_2026/README.md)
+
+| 항목 | 기존 → STEP 4 | 의미와 확인 근거 |
+| --- | --- | --- |
+| **후보 정차 지점** | **3 → 11곳** | 기존 10·11·12번에서 예솔초 이전 실제 정차 지점인 1번·3~12번으로 확대했다. 2번 기점진입전은 경유 지점이다. 후보 행은 운행당 3개에서 11개로 늘어 전체 **4,998 → 18,326행**이 됐다. |
+| **유효 현재 좌석 입력이 있는 지점** | **3 → 9곳** | 현재 좌석을 한 건 이상 확인한 지점을 센 값이다. 4~9번에서 입력이 확보됐고, 1·3번은 후보 행은 있으나 유효 현재 좌석은 0행이었다. |
+| **기존 세 지점 결과** | **4,998행 보존** | 확장 CSV의 10·11·12번을 회차·예측 지점으로 대조해 **기존 열 값이 일치**함을 확인했다. 세 열을 추가했고, 별도 사건 표 `arrival_events.csv`는 기존 파일과 **바이트 단위로 일치**했다. |
+
+PR에 기록된 검증 환경은 macOS arm64, Python 3.12.14, pandas 2.2.3이다. 원본 ZIP 두 개로 다시 가공해 회차·정류장 키의 유일성, 같은 운행의 날짜 분할 유지, 예측 시각 이후 관측 배제, 학습용 추정과 평가용 관측 라벨 분리를 확인했다. 해당 확장 시점의 저장소 테스트는 **기존 38개, 확장 후 39개 통과**다. 위 최초 로컬 가공의 26개는 별도 작업본 기록이다. [PR #16 검증 기록](https://github.com/leseok/26-2-oss-busproj/pull/16) · [미래 관측·결측 회귀 테스트](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/tests/test_prepare_bus_history.py#L144-L175)
+
+공식 안내 24쪽의 **오픈소스 이해**에는 선정 근거, 원본 구조, 공식 예제 재현, 실제 호출을 연결할 수 있다. **개선·창의성**에는 pandas의 공개 API 위에 팀이 설계한 운행 연결·시점·좌석 결측 규칙과, 기존 결과를 보존하며 넓힌 가공 범위가 해당한다. 위 수치가 입증하는 범위는 과거 카드 태그의 **입력 생성과 기존 값 보존**이다. [과목 자료 목록](../references/README.md) · [교수님 질의응답 학생 메모](../references/professor_notes.md)
 
 ## 2026-12-04 후속 검증 · E 최종안 유지
 

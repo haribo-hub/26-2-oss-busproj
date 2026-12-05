@@ -45,7 +45,9 @@
 
 ## B의 A·D·E 선택과 재생성
 
-기본 비교는 A·D·E다. 학습은 각각 `train_a`, `train_d`, `train_e`가 참이고 현재 좌석이 유효한 행을 고른다. A는 `tag_full_label`, D는 관측 우선으로 `inferred_full`, E는 관측 우선으로 `inferred_full_e`를 사용한다. `candidate_e_trend`는 신규 10회만, `candidate_e`는 D를 합한 50회를 표시한다. `trend_e_*`, 추정값과 포함 플래그는 사후 검토에 사용한다. 모델 입력은 18,326행 특징 CSV의 기존 허용 열이다. 검증·평가는 `eval_observed`와 `tag_full_label`만 사용한다.
+기존 비교 조건은 A·D·E다. 운영 모델은 관측 라벨만 사용하는 A이고, E는 민감도 비교용이다. E의 인접 시간창 경계 누락 문제와 발표 후 개선 범위는 [교차 리뷰 기록](../../../../docs/pandas-reproduction.md#운영-조건과-후속-작업)에 있다.
+
+학습은 각각 `train_a`, `train_d`, `train_e`가 참이고 현재 좌석이 유효한 행을 고른다. A는 `tag_full_label`, D는 관측 우선으로 `inferred_full`, E는 관측 우선으로 `inferred_full_e`를 사용한다. `candidate_e_trend`는 신규 10회만, `candidate_e`는 D를 합한 50회를 표시한다. `trend_e_*`, 추정값과 포함 플래그는 사후 검토에 사용한다. 모델 입력은 18,326행 특징 CSV의 기존 허용 열이다. 검증·평가는 `eval_observed`와 `tag_full_label`만 사용한다.
 
 ~~~python
 from pathlib import Path
@@ -55,7 +57,7 @@ import pandas as pd
 base = Path("data/processed/6002")
 events = pd.read_csv(base / "step4_trends_2026/arrival_events.csv")
 features = pd.read_csv(base / "step4_2026/prediction_features.csv")
-condition = "e"  # "a", "d", "e"
+condition = "a"  # 운영: "a", 실험 비교: "d", "e"
 assert condition in ("a", "d", "e")
 flag = f"train_{condition}"
 joined = features.merge(

@@ -87,6 +87,18 @@ const MOCK_SCENARIOS = {
     ],
     updated_at: "14:40:12"
   }
+];
+
+// =========================================================================
+// 3. 상태 관리
+// =========================================================================
+const state = {
+  records: [],
+  currentIndex: 0,
+  isPlaying: false,
+  timerId: null,
+  intervalMs: 650,
+  isLoadedFile: false
 };
 
 // Durum Yönetimi
@@ -119,6 +131,29 @@ async function fetchPredictionData(stopName, scenarioKey) {
     base.updated_at = new Date().toTimeString().slice(0, 8);
     return base;
   }
+  const mins = Math.floor(etaSeconds / 60);
+  const secs = Math.round(etaSeconds % 60);
+  return secs > 0 ? `약 ${mins}분 ${secs}초` : `약 ${mins}분`;
+}
+
+function parseJsonl(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const parsed = [];
+  for (let i = 0; i < lines.length; i++) {
+    parsed.push(JSON.parse(lines[i]));
+  }
+  return parsed;
+}
+
+// =========================================================================
+// 5. 전체 집계 통계 계산
+// =========================================================================
+function renderSummaryStats() {
+  const total = state.records.length;
+  let unselected = 0;
+  let readyCurrent = 0;
+  let readyHistory = 0;
+  let readyLogreg = 0;
 
   // Gerçek API çağrısı
   const url = `${CONFIG.API_BASE_URL}?stop=${encodeURIComponent(stopName)}`;
@@ -126,7 +161,12 @@ async function fetchPredictionData(stopName, scenarioKey) {
   if (!response.ok) {
     throw new Error(`API 오류 (${response.status})`);
   }
-  return await response.json();
+
+  document.getElementById("stat-total").textContent = `${total}건`;
+  document.getElementById("stat-unselected").textContent = `${unselected}건`;
+  document.getElementById("stat-ready-current").textContent = `${readyCurrent}건`;
+  document.getElementById("stat-ready-history").textContent = `${readyHistory}건`;
+  document.getElementById("stat-ready-logreg").textContent = `${readyLogreg}건`;
 }
 
 // =========================================================================

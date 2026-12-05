@@ -1,121 +1,488 @@
-// ==========================================
-// 1. AYARLAR (İleride B'nin API'si gelince burası değişecek)
-// ==========================================
-const CONFIG = {
-  USE_MOCK_API: true, // Gerçek API hazır olunca false yap
-  API_URL: "http://localhost:8000/api/bus/6002" // B'nin vereceği gerçek adres
+// =========================================================================
+// 1. 서비스 기준서 코드 매핑 (보류 사유 9종, 위치 유형, 출처 구분)
+// =========================================================================
+const REASON_LABELS = {
+  no_approaching_vehicle: "접근 중인 안내 대상 차량이 없습니다.",
+  ambiguous_next_vehicle: "다음 도착 차량을 하나로 특정할 수 없습니다.",
+  trip_unconfirmed: "동일 운행 여부가 확인되지 않았습니다.",
+  api_unavailable: "버스 정보 API 응답을 받지 못했습니다.",
+  stale_observation: "마지막 관측 시각이 오래되어 예측을 보류했습니다.",
+  unknown_current_seats: "현재 잔여 좌석 정보가 미상이라 예측을 보류했습니다.",
+  outside_training_support: "학습 데이터 범위를 벗어난 조건이라 예측을 보류했습니다.",
+  insufficient_history: "과거 시간대 이력이 부족하여 예측을 보류했습니다.",
+  model_not_trained: "예측 모델이 아직 학습되지 않았습니다."
 };
 
-// ==========================================
-// 2. ÖRNEK (SANAL) API VERİLERİ
-// ==========================================
-const MOCK_RESPONSES = {
-  // Senaryo 1: Henüz yeterli veri yok, tahmin beklemede
-  pending: {
-    bus_number: "6002",
-    vehicle_id: "서울74사1234",
-    target_stop: "합정역",
-    current_seats: 16,
-    prediction_status: "PENDING",
-    predicted_seats: null,
-    pending_reason: "도착 학습 데이터가 부족합니다. (현재 32건 / 최소 100건 필요)",
-    updated_at: "14:35:10"
+const POSITION_LABELS = {
+  at_stop: "정류장 정차 중 (at_stop)",
+  between_stops: "정류장 이동 중 (between_stops)",
+  unknown: "위치 상태 미상 (unknown)"
+};
+
+const SOURCE_LABELS = {
+  observed_replay: "실측 재생",
+  live: "실시간",
+  realtime: "실시간"
+};
+
+const METHODS = ["current_seat", "historical_rate", "logistic_regression"];
+
+// 기본 자동 탐색 경로 (저장소 루트에서 로컬 서버 실행 시 자동 로드 시도)
+const AUTO_REPLAY_PATHS = [
+  "../docs/b2-results/replay_a.jsonl",
+  "./replay_a.jsonl"
+];
+
+// =========================================================================
+// 2. 파일 로드 전 확인용 기본 샘플 (GuidanceResult 형식과 동일)
+// =========================================================================
+const SAMPLE_RECORDS = [
+  {
+    as_of: "2026-12-03T07:40:00+09:00",
+    last_received_at: "2026-12-03T07:39:42+09:00",
+    source_kind: "observed_replay",
+    selected: {
+      vehicle_id: "경기70바1001",
+      position_kind: "between_stops",
+      station_seq: 9,
+      next_station_seq: 10,
+      remaining_seats: 12,
+      received_at: "2026-12-03T07:39:42+09:00",
+      eta_seconds: 310
+    },
+    selection_reason: null,
+    results: {
+      current_seat: { prediction_status: "ready", predicted_full: false, abstain_reason: null, score: null },
+      historical_rate: { prediction_status: "ready", predicted_full: false, abstain_reason: null, score: 0.24 },
+      logistic_regression: { prediction_status: "ready", predicted_full: false, abstain_reason: null, score: 0.31 }
+    }
   },
-
-  // Senaryo 2: B'nin modeli çalıştı ve tahmin sonucu üretti
-  ready: {
-    bus_number: "6002",
-    vehicle_id: "서울74사1234",
-    target_stop: "합정역",
-    current_seats: 16,
-    prediction_status: "READY",
-    predicted_seats: 11,
-    pending_reason: null,
-    updated_at: "14:36:00"
+  {
+    as_of: "2026-12-03T07:52:00+09:00",
+    last_received_at: "2026-12-03T07:51:45+09:00",
+    source_kind: "observed_replay",
+    selected: {
+      vehicle_id: "경기70바1002",
+      position_kind: "at_stop",
+      station_seq: 11,
+      next_station_seq: 12,
+      remaining_seats: 0,
+      received_at: "2026-12-03T07:51:45+09:00",
+      eta_seconds: 180
+    },
+    selection_reason: null,
+    results: {
+      current_seat: { prediction_status: "ready", predicted_full: true, abstain_reason: null, score: null },
+      historical_rate: { prediction_status: "ready", predicted_full: true, abstain_reason: null, score: 0.82 },
+      logistic_regression: { prediction_status: "abstained", predicted_full: null, abstain_reason: "outside_training_support", score: null }
+    }
+  },
+  {
+    as_of: "2026-12-03T08:05:00+09:00",
+    last_received_at: "2026-12-03T08:04:10+09:00",
+    source_kind: "observed_replay",
+    selected: {
+      vehicle_id: "경기70바1003",
+      position_kind: "unknown",
+      station_seq: 10,
+      next_station_seq: 11,
+      remaining_seats: null,
+      received_at: "2026-12-03T08:04:10+09:00",
+      eta_seconds: null
+    },
+    selection_reason: null,
+    results: {
+      current_seat: { prediction_status: "abstained", predicted_full: null, abstain_reason: "unknown_current_seats", score: null },
+      historical_rate: { prediction_status: "abstained", predicted_full: null, abstain_reason: "insufficient_history", score: null },
+      logistic_regression: { prediction_status: "abstained", predicted_full: null, abstain_reason: "stale_observation", score: null }
+    }
+  },
+  {
+    as_of: "2026-12-03T08:15:00+09:00",
+    last_received_at: "2026-12-03T08:14:30+09:00",
+    source_kind: "observed_replay",
+    selected: null,
+    selection_reason: "no_approaching_vehicle",
+    results: {
+      current_seat: { prediction_status: "abstained", predicted_full: null, abstain_reason: "no_approaching_vehicle", score: null },
+      historical_rate: { prediction_status: "abstained", predicted_full: null, abstain_reason: "no_approaching_vehicle", score: null },
+      logistic_regression: { prediction_status: "abstained", predicted_full: null, abstain_reason: "no_approaching_vehicle", score: null }
+    }
   }
+];
+
+// =========================================================================
+// 3. 상태 관리
+// =========================================================================
+const state = {
+  records: [],
+  currentIndex: 0,
+  isPlaying: false,
+  timerId: null,
+  intervalMs: 650,
+  isLoadedFile: false
 };
 
-// ==========================================
-// 3. VERİ ÇEKME FONKSİYONU (API Katmanı)
-// ==========================================
-async function fetchBusData(mockType = "pending") {
-  if (CONFIG.USE_MOCK_API) {
-    // Gerçek API gecikmesini taklit etmek için kısa bekleme
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(MOCK_RESPONSES[mockType]), 150);
-    });
-  }
-
-  // Gerçek API'ye bağlanıldığında çalışacak kısım
-  const response = await fetch(CONFIG.API_URL);
-  if (!response.ok) {
-    throw new Error("API 응답 오류");
-  }
-  return await response.json();
+// =========================================================================
+// 4. 유틸리티 함수
+// =========================================================================
+function formatReason(code) {
+  if (!code) return "상세 사유 코드 없음";
+  const desc = REASON_LABELS[code];
+  return desc ? `${desc} (${code})` : `보류 사유: ${code}`;
 }
 
-// ==========================================
-// 4. EKRANI GÜNCELLEME (UI Render)
-// ==========================================
-function renderBusStatus(data) {
-  document.getElementById("target-stop").textContent = data.target_stop;
-  document.getElementById("vehicle-id").textContent = `차량번호: ${data.vehicle_id}`;
-  document.getElementById("updated-at").textContent = `업데이트: ${data.updated_at}`;
-  document.getElementById("current-seats").textContent = `${data.current_seats}석`;
+function formatTimeText(val) {
+  if (!val) return "-";
+  // ISO 문자열이면 보기 좋게 날짜/시각만 정리
+  return String(val).replace("T", " ").replace("+09:00", "");
+}
 
-  const predictedEl = document.getElementById("predicted-seats");
-  const statusBox = document.getElementById("status-box");
-  const statusTitle = document.getElementById("status-title");
-  const statusMessage = document.getElementById("status-message");
+function formatEta(etaSeconds) {
+  if (typeof etaSeconds !== "number" || Number.isNaN(etaSeconds)) {
+    return "정보 없음";
+  }
+  if (etaSeconds < 60) {
+    return `약 ${Math.round(etaSeconds)}초`;
+  }
+  const mins = Math.floor(etaSeconds / 60);
+  const secs = Math.round(etaSeconds % 60);
+  return secs > 0 ? `약 ${mins}분 ${secs}초` : `약 ${mins}분`;
+}
 
-  if (data.prediction_status === "READY" && data.predicted_seats !== null) {
-    // Tahmin hazır durumu
-    predictedEl.textContent = `${data.predicted_seats}석`;
-    predictedEl.classList.remove("muted");
+function parseJsonl(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const parsed = [];
+  for (let i = 0; i < lines.length; i++) {
+    parsed.push(JSON.parse(lines[i]));
+  }
+  return parsed;
+}
 
-    statusBox.className = "status-box ready";
-    statusTitle.textContent = "예측 완료";
-    statusMessage.textContent = `목표 정류장(${data.target_stop}) 도착 시 약 ${data.predicted_seats}석 남을 것으로 예상됩니다.`;
+// =========================================================================
+// 5. 전체 집계 통계 계산
+// =========================================================================
+function renderSummaryStats() {
+  const total = state.records.length;
+  let unselected = 0;
+  let readyCurrent = 0;
+  let readyHistory = 0;
+  let readyLogreg = 0;
+
+  for (const rec of state.records) {
+    if (!rec.selected) unselected++;
+    if (rec.results?.current_seat?.prediction_status === "ready") readyCurrent++;
+    if (rec.results?.historical_rate?.prediction_status === "ready") readyHistory++;
+    if (rec.results?.logistic_regression?.prediction_status === "ready") readyLogreg++;
+  }
+
+  document.getElementById("stat-total").textContent = `${total}건`;
+  document.getElementById("stat-unselected").textContent = `${unselected}건`;
+  document.getElementById("stat-ready-current").textContent = `${readyCurrent}건`;
+  document.getElementById("stat-ready-history").textContent = `${readyHistory}건`;
+  document.getElementById("stat-ready-logreg").textContent = `${readyLogreg}건`;
+}
+
+// =========================================================================
+// 6. 단일 프레임 렌더링 (기준서 규칙 엄격 적용)
+// =========================================================================
+function renderFrame(index) {
+  if (!state.records.length) return;
+  state.currentIndex = Math.max(0, Math.min(index, state.records.length - 1));
+  const record = state.records[state.currentIndex];
+
+  // 슬라이더 & 카운터 갱신
+  const slider = document.getElementById("frame-slider");
+  slider.max = String(Math.max(0, state.records.length - 1));
+  slider.value = String(state.currentIndex);
+  document.getElementById("frame-counter").textContent = `${state.currentIndex + 1} / ${state.records.length}`;
+
+  // 출처 구분 배지 (observed_replay -> "실측 재생")
+  const sourceBadge = document.getElementById("source-kind-badge");
+  const sourceLabel = SOURCE_LABELS[record.source_kind] || record.source_kind || "미지정";
+  if (state.isLoadedFile) {
+    sourceBadge.textContent = sourceLabel;
+    sourceBadge.className = "badge badge-source is-replay";
   } else {
-    // Tahmin bekleme (보류) durumu
-    predictedEl.textContent = "보류 중";
-    predictedEl.classList.add("muted");
+    sourceBadge.textContent = `${sourceLabel} (샘플)`;
+    sourceBadge.className = "badge badge-source is-sample";
+  }
 
-    statusBox.className = "status-box pending";
-    statusTitle.textContent = "예측 보류 이유";
-    statusMessage.textContent = data.pending_reason || "예측 데이터를 준비 중입니다.";
+  // 시각 정보
+  document.getElementById("as-of-time").textContent = formatTimeText(record.as_of);
+  document.getElementById("last-received-time").textContent = formatTimeText(record.last_received_at);
+
+  // 선택된 차량(selected) 표시
+  const vehicleDetails = document.getElementById("vehicle-details");
+  const vehicleUnselected = document.getElementById("vehicle-unselected");
+  const vehicleTag = document.getElementById("vehicle-status-tag");
+
+  if (!record.selected) {
+    vehicleDetails.hidden = true;
+    vehicleUnselected.hidden = false;
+    vehicleTag.textContent = "차량 미선택";
+    vehicleTag.className = "tag amber";
+    document.getElementById("selection-reason-text").textContent = formatReason(record.selection_reason);
+  } else {
+    vehicleDetails.hidden = false;
+    vehicleUnselected.hidden = true;
+    vehicleTag.textContent = "안내 차량 선택됨";
+    vehicleTag.className = "tag blue";
+
+    const sel = record.selected;
+    const seatBox = document.getElementById("seat-box");
+    const seatEl = document.getElementById("remaining-seats");
+    const seatNote = document.getElementById("seat-sub-note");
+
+    // 핵심 규칙 1: remaining_seats === null 은 "좌석 미상" (0석과 명확히 구분)
+    if (sel.remaining_seats === null || sel.remaining_seats === undefined) {
+      seatBox.className = "info-box seat-box is-unknown";
+      seatEl.textContent = "좌석 미상";
+      seatNote.textContent = "좌석 값 누락 (0석과 별도 처리)";
+    } else if (sel.remaining_seats === 0) {
+      seatBox.className = "info-box seat-box is-zero";
+      seatEl.textContent = "0석";
+      seatNote.textContent = "현재 관측 기준 만석 (0석)";
+    } else {
+      seatBox.className = "info-box seat-box";
+      seatEl.textContent = `${sel.remaining_seats}석`;
+      seatNote.textContent = "유효 관측 잔여 좌석";
+    }
+
+    document.getElementById("vehicle-id").textContent = sel.vehicle_id || "식별 불가";
+    document.getElementById("vehicle-received-at").textContent = `수신: ${formatTimeText(sel.received_at)}`;
+    document.getElementById("position-kind").textContent =
+      POSITION_LABELS[sel.position_kind] || sel.position_kind || "미상";
+
+    const curSeq = sel.station_seq ?? "-";
+    const nextSeq = sel.next_station_seq ?? "-";
+    document.getElementById("station-seq-info").textContent = `현재 순번: ${curSeq} → 다음: ${nextSeq}`;
+    document.getElementById("eta-seconds").textContent = formatEta(sel.eta_seconds);
+    document.getElementById("selection-note").textContent =
+      record.selection_reason ? formatReason(record.selection_reason) : "접근 차량 선택 정상";
+  }
+
+  // 3가지 예측 방법 카드 렌더링 (이전 판정이 남지 않도록 매 프레임 완전 덮어쓰기)
+  for (const method of METHODS) {
+    renderMethodCard(method, record.results?.[method] || null);
+  }
+
+  // 원시 JSON 미리보기
+  document.getElementById("json-preview").textContent = JSON.stringify(record, null, 2);
+}
+
+function renderMethodCard(methodKey, res) {
+  const card = document.getElementById(`card-${methodKey}`);
+  const pill = document.getElementById(`pill-${methodKey}`);
+  const verdict = document.getElementById(`verdict-${methodKey}`);
+  const reason = document.getElementById(`reason-${methodKey}`);
+  const scoreEl = document.getElementById(`score-${methodKey}`);
+
+  // 핵심 규칙 3: 보류(abstained) 또는 결과 누락 시 이전 판정 제거 후 보류 사유 표시
+  if (!res || res.prediction_status !== "ready" || typeof res.predicted_full !== "boolean") {
+    card.className = "panel method-card state-abstained";
+    pill.textContent = "보류";
+    pill.className = "status-pill abstained";
+    verdict.textContent = "보류";
+    verdict.className = "verdict-text abstained";
+    reason.textContent = formatReason(res?.abstain_reason);
+  } else if (res.predicted_full) {
+    // 만석 위험
+    card.className = "panel method-card state-full";
+    pill.textContent = "판정 완료";
+    pill.className = "status-pill full";
+    verdict.textContent = "만석 위험";
+    verdict.className = "verdict-text full";
+    reason.textContent = "목표 정류장 도착 시 만석(0석) 위험으로 판정했습니다.";
+  } else {
+    // 여유
+    card.className = "panel method-card state-safe";
+    pill.textContent = "판정 완료";
+    pill.className = "status-pill safe";
+    verdict.textContent = "여유";
+    verdict.className = "verdict-text safe";
+    reason.textContent = "목표 정류장 도착 시 잔여 좌석 여유로 판정했습니다.";
+  }
+
+  // 핵심 규칙 2: score는 모델 점수 원값만 표시 (확률 %나 좌석 수로 변환 금지)
+  if (typeof res?.score === "number" && !Number.isNaN(res.score)) {
+    scoreEl.textContent = res.score.toFixed(4);
+  } else {
+    scoreEl.textContent = "-";
   }
 }
 
-// ==========================================
-// 5. BAŞLATMA VE TEST BUTONLARI
-// ==========================================
-async function loadDashboard(mockType = "pending") {
+// =========================================================================
+// 7. 재생 제어 (재생/일시정지/빠른 이동)
+// =========================================================================
+function stopPlayback() {
+  state.isPlaying = false;
+  if (state.timerId) {
+    clearInterval(state.timerId);
+    state.timerId = null;
+  }
+  document.getElementById("btn-play").textContent = "▶ 재생";
+}
+
+function startPlayback() {
+  if (!state.records.length) return;
+  if (state.currentIndex >= state.records.length - 1) {
+    state.currentIndex = 0;
+  }
+  state.isPlaying = true;
+  document.getElementById("btn-play").textContent = "⏸ 일시정지";
+
+  state.timerId = setInterval(() => {
+    if (state.currentIndex >= state.records.length - 1) {
+      stopPlayback();
+      return;
+    }
+    renderFrame(state.currentIndex + 1);
+  }, state.intervalMs);
+}
+
+function jumpToNextMatching(predicate, emptyMessage) {
+  if (!state.records.length) return;
+  stopPlayback();
+  const total = state.records.length;
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (state.currentIndex + offset) % total;
+    if (predicate(state.records[idx])) {
+      renderFrame(idx);
+      return;
+    }
+  }
+  alert(emptyMessage);
+}
+
+function loadRecords(records, statusText, isRealFile) {
+  stopPlayback();
+  state.records = records;
+  state.currentIndex = 0;
+  state.isLoadedFile = isRealFile;
+
+  const statusEl = document.getElementById("load-status");
+  statusEl.textContent = statusText;
+  statusEl.className = isRealFile ? "load-status ok" : "load-status";
+
+  renderSummaryStats();
+  renderFrame(0);
+}
+
+// =========================================================================
+// 8. 자동 파일 탐색 및 이벤트 연결
+// =========================================================================
+async function tryAutoLoadReplay() {
+  for (const path of AUTO_REPLAY_PATHS) {
+    try {
+      const response = await fetch(path);
+      if (!response.ok) continue;
+      const text = await response.text();
+      const parsed = parseJsonl(text);
+      if (parsed.length > 0) {
+        loadRecords(
+          parsed,
+          `실측 재생 파일 자동 로드 완료 (${path} · 총 ${parsed.length}건)`,
+          true
+        );
+        return;
+      }
+    } catch (_) {
+      // file:// 로 직접 열었거나 파일이 아직 없으면 샘플 모드로 안전하게 fallback
+    }
+  }
+
+  loadRecords(
+    SAMPLE_RECORDS,
+    "기본 샘플 4건을 표시 중입니다. 상단의 'replay_a.jsonl 파일 열기' 버튼으로 384건 파일을 불러오세요.",
+    false
+  );
+}
+
+// 파일 선택 입력
+document.getElementById("jsonl-file-input").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
   try {
-    const data = await fetchBusData(mockType);
-    renderBusStatus(data);
-  } catch (error) {
-    document.getElementById("status-box").className = "status-box pending";
-    document.getElementById("status-title").textContent = "연결 오류";
-    document.getElementById("status-message").textContent = "서버에서 버스 정보를 가져오지 못했습니다.";
+    const text = await file.text();
+    const parsed = parseJsonl(text);
+    if (!parsed.length) throw new Error("유효한 JSONL 레코드가 없습니다.");
+    loadRecords(parsed, `파일 로드 완료: ${file.name} (총 ${parsed.length}건)`, true);
+  } catch (err) {
+    alert(`JSONL 파일을 읽는 중 오류가 발생했습니다: ${err.message}`);
   }
-}
-
-// Alt kısımdaki test butonlarını bağla
-const btnPending = document.getElementById("btn-mock-pending");
-const btnReady = document.getElementById("btn-mock-ready");
-
-btnPending.addEventListener("click", () => {
-  btnPending.classList.add("active");
-  btnReady.classList.remove("active");
-  loadDashboard("pending");
 });
 
-btnReady.addEventListener("click", () => {
-  btnReady.classList.add("active");
-  btnPending.classList.remove("active");
-  loadDashboard("ready");
+// 재생 제어 버튼
+document.getElementById("btn-play").addEventListener("click", () => {
+  if (state.isPlaying) stopPlayback();
+  else startPlayback();
 });
 
-// Sayfa ilk açıldığında varsayılan olarak 'pending' (beklemede) durumunu göster
-loadDashboard("pending");
+document.getElementById("btn-prev").addEventListener("click", () => {
+  stopPlayback();
+  renderFrame(state.currentIndex - 1);
+});
+
+document.getElementById("btn-next").addEventListener("click", () => {
+  stopPlayback();
+  renderFrame(state.currentIndex + 1);
+});
+
+document.getElementById("btn-reset").addEventListener("click", () => {
+  stopPlayback();
+  renderFrame(0);
+});
+
+document.getElementById("frame-slider").addEventListener("input", (e) => {
+  stopPlayback();
+  renderFrame(Number(e.target.value));
+});
+
+document.getElementById("speed-select").addEventListener("change", (e) => {
+  state.intervalMs = Number(e.target.value);
+  if (state.isPlaying) {
+    stopPlayback();
+    startPlayback();
+  }
+});
+
+// 시연용 빠른 이동 버튼
+document.getElementById("btn-jump-full").addEventListener("click", () => {
+  jumpToNextMatching(
+    (r) => METHODS.some((m) => r.results?.[m]?.prediction_status === "ready" && r.results?.[m]?.predicted_full === true),
+    "현재 데이터에서 만석 위험 판정 기록을 찾지 못했습니다."
+  );
+});
+
+document.getElementById("btn-jump-abstain").addEventListener("click", () => {
+  jumpToNextMatching(
+    (r) => METHODS.some((m) => r.results?.[m]?.prediction_status === "abstained"),
+    "현재 데이터에서 보류 기록을 찾지 못했습니다."
+  );
+});
+
+document.getElementById("btn-jump-unselected").addEventListener("click", () => {
+  jumpToNextMatching(
+    (r) => !r.selected,
+    "현재 데이터에서 차량 미선택(selected: null) 기록을 찾지 못했습니다."
+  );
+});
+
+document.getElementById("btn-jump-unknown-seat").addEventListener("click", () => {
+  jumpToNextMatching(
+    (r) => r.selected && (r.selected.remaining_seats === null || r.selected.remaining_seats === undefined),
+    "현재 데이터에서 좌석 미상(remaining_seats: null) 기록을 찾지 못했습니다."
+  );
+});
+
+// JSON 원시 보기 토글
+const jsonDrawer = document.getElementById("json-drawer");
+document.getElementById("btn-toggle-json").addEventListener("click", (e) => {
+  const isHidden = jsonDrawer.hidden;
+  jsonDrawer.hidden = !isHidden;
+  e.target.textContent = isHidden ? "현재 프레임 JSON 닫기" : "현재 프레임 JSON 보기";
+});
+
+// 초기화
+tryAutoLoadReplay();

@@ -92,6 +92,10 @@ class Position:
     seats: int | None
     plate: str | None
 
+    @property
+    def reached_target(self):
+        return self.sequence > TARGET_SEQ or (self.sequence == TARGET_SEQ and self.state in (1, 2))
+
 
 @dataclass
 class Trip:
@@ -109,7 +113,7 @@ class Trip:
     def observe(self, position, at, service_stops):
         self.position = position
         self.last_seen = at
-        if position.sequence >= TARGET_SEQ:
+        if position.reached_target:
             self.closed = True
             return
         if position.sequence in service_stops and position.state in (1, 2):
@@ -162,7 +166,8 @@ class LiveBusTracker:
         self.as_of = None
         self.location_received = None
         self.location_status = "location_unavailable"
-        self.server_times = {}
+        self.location_snapshot = None
+        self.arrival_server_time = None
         self.arrivals = []
 
     def update(self, record):
@@ -180,7 +185,8 @@ class LiveBusTracker:
             self._update_arrivals(record, at)
         return self.current(at)
 
-    def _new_payload(self, record, list_name):
+    @staticmethod
+    def _read_payload(record, list_name):
         if record.get("received_at") is None:
             raise ValueError("수신 시각이 없습니다.")
         header, items = read_response(record, list_name)
@@ -189,25 +195,24 @@ class LiveBusTracker:
         except (KeyError, TypeError, ValueError):
             query_time = None
         # 서버와 수집 PC의 시계는 어긋날 수 있으므로 서버 시각은 각 응답의 순서 검사에 쓴다.
-        operation = record["operation"]
-        if query_time is not None:
-            latest = self.server_times.get(operation)
-            if latest is not None and query_time <= latest:
-                return None
-            self.server_times[operation] = query_time
-        return items
+        return query_time, items
 
     def _update_locations(self, record, at):
         query = record.get("query", {})
         if "routeId" in query and api_number(query["routeId"]) != ROUTE_ID:
             raise ValueError("6002번 위치 조회 기록을 전달하세요.")
         try:
-            items = self._new_payload(record, "busLocationList")
+            query_time, items = self._read_payload(record, "busLocationList")
         except (KeyError, TypeError, ValueError):
-            self.location_status = "location_unavailable"
+            if self.location_status != "position_conflict":
+                self.location_status = "location_unavailable"
             return
-        if items is None:
-            return
+        if self.location_snapshot is not None:
+            latest_query, latest_received, latest_positions = self.location_snapshot
+            if query_time is None and self.location_status == "position_conflict":
+                return
+            if query_time is not None and query_time < latest_query:
+                return
 
         positions = {}
         conflicts = set()
@@ -224,6 +229,21 @@ class LiveBusTracker:
             if vehicle in positions and positions[vehicle] != position:
                 conflicts.add(vehicle)
             positions[vehicle] = position
+
+        if query_time is not None:
+            if self.location_snapshot is not None and query_time == latest_query:
+                if conflicts or positions != latest_positions:
+                    self.location_status = "position_conflict"
+                    # 먼저 받은 응답의 충돌 좌석이 다음 정류장의 이전 좌석으로 쓰이지 않게 한다.
+                    for vehicle, position in latest_positions.items():
+                        if vehicle not in conflicts and positions.get(vehicle) == position:
+                            continue
+                        trip = self.trips.get(vehicle)
+                        seat = trip.stop_seats.get(position.sequence) if trip else None
+                        if seat is not None and seat[0] == latest_received:
+                            del trip.stop_seats[position.sequence]
+                return
+            self.location_snapshot = (query_time, at, positions)
 
         self.location_received = at
         self.location_status = "position_conflict" if conflicts else None
@@ -257,7 +277,7 @@ class LiveBusTracker:
             backwards = position.sequence < trip.position.sequence
             new_origin = position.sequence == 1 and backwards
             after_return = gap and trip.position.sequence >= self.turn_sequence
-            if trip.closed and position.sequence < TARGET_SEQ and not (new_origin or after_return):
+            if trip.closed and not position.reached_target and not (new_origin or after_return):
                 return None
             last_stop_seats = trip.stop_seats.get(position.sequence)
             if (not gap and not backwards and position.sequence == trip.position.sequence
@@ -279,12 +299,14 @@ class LiveBusTracker:
 
     def _update_arrivals(self, record, at):
         try:
-            items = self._new_payload(record, "busArrivalList")
+            query_time, items = self._read_payload(record, "busArrivalList")
         except (KeyError, TypeError, ValueError):
             self.arrivals = []
             return
-        if items is None:
-            return
+        if query_time is not None:
+            if self.arrival_server_time is not None and query_time <= self.arrival_server_time:
+                return
+            self.arrival_server_time = query_time
         self.arrivals = []
         for item in items:
             if (api_number(item.get("routeId")) != ROUTE_ID
@@ -346,6 +368,12 @@ class LiveBusTracker:
 
         # 순번이 같으면 확인된 출발 상태를 우선한다. 남은 동률은 ETA로 비교한다.
         best = max(trip.progress for trip in self.candidates.values())
+        if best[0] == TARGET_SEQ:
+            # 13번 교차로 통과만으로는 도착이나 통과를 확정할 수 없다.
+            result["hold_reason"] = self.location_status or (
+                "stale_position" if stale_position else "ambiguous_next_vehicle"
+            )
+            return result
         leaders = [v for v, trip in self.candidates.items() if trip.progress == best]
         etas = {v: self._eta(v, self.candidates[v], at) for v in leaders}
         if len(leaders) > 1 and all(value is not None for value in etas.values()):

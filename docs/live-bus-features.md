@@ -28,10 +28,10 @@ python3 -m unittest discover -s tests -p 'test_live_bus_features.py' -v
 
 ## 위치와 운행
 
-1. 경유정류소 응답의 `stationSeq`는 노선 안의 순번이고 `turnSeq=39`는 회차 지점이다. 강남행 접근 순번 1~12의 `stationSeq`와 `stationId`가 일치하는 차량을 후보로 삼는다. 2번은 기점진입전 경유 지점으로 위치 후보에 포함한다. 위치 `stateCd`는 0 교차로 통과, 1 정류소 도착, 2 정류소 출발이다. 순번이 13 이상으로 확인되면 접근 목록에서 제외한다. 13번의 상태 0이나 2에서 받은 좌석을 직접 도착 정답으로 사용하지 않는다. [경유정류소 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusRouteStation) · [위치 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusLocation)
+1. 경유정류소 응답의 `stationSeq`는 노선 안의 순번이고 `turnSeq=39`는 회차 지점이다. 강남행 접근 순번 1~12의 `stationSeq`와 `stationId`가 일치하는 차량을 후보로 삼는다. 2번은 기점진입전 경유 지점으로 위치 후보에 포함한다. 위치 `stateCd`는 0 교차로 통과, 1 정류소 도착, 2 정류소 출발이다. 선두 차량이 13번에서 상태 0으로 관측되면 `ambiguous_next_vehicle`로 보류한다. 같은 운행이 13번에 도착·출발하거나 이후 순번으로 진행하면 접근 목록에서 제외한다. 직접 도착 좌석은 13번의 상태 1에서 확인한다. [경유정류소 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusRouteStation) · [위치 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusLocation)
 2. 기본은 가장 큰 접근 순번이다. 같은 순번에서는 출발 상태를 우선한다. 남은 선두 후보 모두의 ETA가 일치하는 위치에서 확인되면 도착 예상 시간이 짧은 차량을 고른다. ETA가 없거나 ETA도 같으면 `ambiguous_next_vehicle`로 보류한다. 도착정보의 `staOrder`는 요청 정류장의 노선 순번이다. 같은 노선·목표 ID·순번 13의 `RUN` 또는 `PASS` 항목에서 `vehId1/2`와 `locationNo1/2`를 현재 위치 후보와 대조한다. 차량 ID가 빠진 경우 후보 중 유일하게 일치하는 `plateNo1/2`를 쓴다. 위치 차이가 순번 하나 이내이고 같은 회차에서 수신한 유효한 ETA만 반영한다. ETA 초 값이 없으면 분 값을 환산하며 좌석은 위치 응답에서 가져온다. 선두가 후속 목록에서 사라지면 마지막 위치의 유효 시간 동안 뒤 차량의 예측을 보류한다. [정류소별 도착정보 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusArrivalStation)
 3. 차량은 `vehId`, 운행은 노선·차량·그 운행의 첫 수신 시각을 포함한 `trip_id`로 추적한다. KST 날짜 변경, 기점 재진입, 순번 역행, 5분 초과 공백은 이전 좌석 기록과 연결을 끊는 근거다. 목표에 도달한 차량의 순번이 잠시 목표 앞으로 돌아와도 기점 복귀나 회차 순번 이후 공백 등 새 운행 근거가 생기기 전에는 재선택하지 않는다. 앞선 정류장들에서 충분히 따라오지 못한 운행은 이전 좌석 없이 시작할 수 있다.
-4. 위치와 도착정보는 수신 시각 순으로 처리한다. 서버 `queryTime`은 각 응답 유형 안에서 중복·과거 응답을 판별하는 데 쓴다. 이 자료에서 서버 시각이 수집기 수신 시각보다 앞서 표기된 정도는 약 8~45초로 달라, 시각 차이를 좌석 나이로 계산하면 음수가 된다. 특징 관측과 예측 시각은 수집기 수신 시각을 사용한다. 좌석을 보기 전에 차량을 선택하므로 선두의 좌석이 미관측이어도 뒤차로 바꾸지 않는다.
+4. 위치와 도착정보는 수신 시각 순으로 처리한다. 서버 `queryTime`은 각 응답 유형 안에서 중복·과거 응답을 판별하는 데 쓴다. 동일한 서버 시각의 같은 위치 응답은 관측 시각을 갱신하지 않는다. 같은 시각의 위치·좌석 정보가 충돌하면 `position_conflict`로 보류하고 더 새로운 정상 위치 응답에서 다시 판단한다. 이 자료에서 서버 시각이 수집기 수신 시각보다 앞서 표기된 정도는 약 8~45초로 달라, 시각 차이를 좌석 나이로 계산하면 음수가 된다. 특징 관측과 예측 시각은 수집기 수신 시각을 사용한다. 좌석을 보기 전에 차량을 선택하므로 선두의 좌석이 미관측이어도 뒤차로 바꾸지 않는다.
 
 ## B·C 입출력
 
@@ -69,7 +69,7 @@ if row is not None:
 | 보류 코드 | 화면에 전달할 의미 |
 | --- | --- |
 | `location_unavailable`, `stale_position` | 조회 실패·미수신, 또는 위치 응답의 유효 시간 초과 |
-| `no_approaching_vehicle`, `ambiguous_next_vehicle`, `position_conflict`, `trip_uncertain` | 접근 차량 없음, 선두 순서 미확인, 같은 차량의 위치가 충돌, 또는 회차 연결이 불확실함 |
+| `no_approaching_vehicle`, `ambiguous_next_vehicle`, `position_conflict`, `trip_uncertain` | 접근 차량 없음, 다음 차량 미확정, 같은 시각의 위치·좌석 정보 충돌, 또는 회차 연결이 불확실함 |
 | `unknown_current_seats`, `unattributed_moving_seats`, `stale_seats` | 좌석 미관측, 이동 좌석을 정차 관측에 연결할 근거 부족, 또는 현재 좌석 유효 시간 초과 |
 | `training_support_unconfigured`, `outside_training_support` | 학습 범위 설정 전, 또는 해당 정류장·시간대·요일의 유효 학습 행 없음 |
 

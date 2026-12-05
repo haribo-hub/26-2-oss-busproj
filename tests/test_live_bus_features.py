@@ -83,11 +83,30 @@ class LiveBusTests(unittest.TestCase):
         fallback = self.tracker.update(locations(30, bus(1, 12, 0), bus(2, 11)))
         self.assertEqual(fallback["selected_vehicle"]["vehicle_id"], "2")
 
-    def test_target_crossing_and_departure_are_out_of_approach(self):
-        for state in (0, 2):
-            with self.subTest(state=state):
-                row = self.tracker.update(locations(state, bus(1, 13, state=state), bus(2, 12)))
-                self.assertEqual(row["selected_vehicle"]["vehicle_id"], "2")
+    def test_target_crossing_holds_until_arrival_departure_or_later_progress(self):
+        for sequence, state in ((13, 1), (13, 2), (14, 0)):
+            with self.subTest(sequence=sequence, state=state):
+                tracker = LiveBusTracker(self.stations, training_support=self.support)
+                first = tracker.update(locations(0, bus(1, 12, 7), bus(2, 10)))
+                self.assertEqual(first["selected_vehicle"]["vehicle_id"], "1")
+
+                crossing = tracker.update(locations(60, bus(1, 13, 7, state=0), bus(2, 11)))
+                self.assertEqual(crossing["hold_reason"], "ambiguous_next_vehicle")
+                self.assertIsNone(crossing["selected_vehicle"])
+                self.assertIsNone(crossing["features"])
+                self.assertIsNone(model_input(crossing))
+                self.assertFalse(tracker.trips[1].closed)
+
+                missing = tracker.update(locations(90, bus(2, 11)))
+                self.assertEqual(missing["hold_reason"], "ambiguous_next_vehicle")
+                switched = tracker.update(locations(120, bus(1, sequence, 0, state=state), bus(2, 12)))
+                self.assertEqual(switched["selected_vehicle"]["vehicle_id"], "2")
+                self.assertIsNone(switched["hold_reason"])
+                self.assertTrue(tracker.trips[1].closed)
+                self.assertEqual(tracker.trips[1].started_at, START)
+
+                repeat = tracker.update(locations(130, bus(1, 13, 7, state=0), bus(2, 12)))
+                self.assertEqual(repeat["selected_vehicle"]["vehicle_id"], "2")
 
     def test_missing_leader_is_not_a_confirmed_arrival(self):
         self.tracker.update(locations(0, bus(1, 12), bus(2, 10)))
@@ -220,8 +239,9 @@ class LiveBusTests(unittest.TestCase):
 
     def test_duplicate_older_server_response_and_failed_poll_do_not_replace_observation(self):
         first = self.tracker.update(locations(20, bus(1, 11, 9), server_seconds=29))
-        duplicate = self.tracker.update(locations(40, bus(1, 12, 0), server_seconds=29))
+        duplicate = self.tracker.update(locations(40, bus(1, 11, 9), server_seconds=29))
         self.assertEqual(duplicate["selected_vehicle"], first["selected_vehicle"])
+        self.assertEqual(duplicate["features"]["feature_observed_at"], first["features"]["feature_observed_at"])
         self.assertEqual(duplicate["features"]["seat_observation_age_seconds"], 20)
         late = self.tracker.update(locations(45, bus(1, 12, 0), server_seconds=28))
         self.assertEqual(late["selected_vehicle"], first["selected_vehicle"])
@@ -233,6 +253,41 @@ class LiveBusTests(unittest.TestCase):
         empty = self.tracker.update(locations(60, code=4))
         self.assertEqual(empty["hold_reason"], "no_approaching_vehicle")
         self.assertIsNone(empty["selected_vehicle"])
+
+    def test_same_server_time_seat_conflict_holds_until_newer_location(self):
+        self.tracker.update(locations(0, bus(1, 10, 9)))
+        first = self.tracker.update(locations(20, bus(1, 11, 7), server_seconds=19))
+        self.assertEqual(model_input(first)["current_seats"], 7)
+        for received, server, seats in ((40, 19, 0), (45, 19, 7), (50, 18, 0)):
+            with self.subTest(received=received):
+                row = self.tracker.update(locations(received, bus(1, 11, seats), server_seconds=server))
+                self.assertEqual(row["hold_reason"], "position_conflict")
+                self.assertIsNone(row["selected_vehicle"])
+                self.assertIsNone(row["features"])
+                self.assertIsNone(model_input(row))
+                self.assertEqual(self.tracker.location_received, START + timedelta(seconds=20))
+
+        failure = self.tracker.update(locations(52, code=1))
+        self.assertEqual(failure["hold_reason"], "position_conflict")
+        undated = locations(55, bus(1, 11, 0))
+        del undated["payload"]["response"]["msgHeader"]["queryTime"]
+        self.assertEqual(self.tracker.update(undated)["hold_reason"], "position_conflict")
+
+        recovered = self.tracker.update(locations(60, bus(1, 11, 7), server_seconds=59))
+        self.assertEqual(recovered["selected_vehicle"]["trip_id"], first["selected_vehicle"]["trip_id"])
+        self.assertEqual(model_input(recovered)["current_seats"], 7)
+        self.assertEqual(model_input(recovered)["seat_observation_age_seconds"], 0)
+        self.assertEqual(recovered["features"]["previous_seats"], 9)
+
+    def test_conflicting_seats_do_not_become_previous_stop_seats(self):
+        self.tracker.update(locations(0, bus(1, 10, 9)))
+        self.tracker.update(locations(20, bus(1, 11, 7), server_seconds=19))
+        self.tracker.update(locations(40, bus(1, 11, 0), server_seconds=19))
+
+        recovered = self.tracker.update(locations(60, bus(1, 12, 5)))
+        self.assertEqual(model_input(recovered)["current_seats"], 5)
+        self.assertEqual(recovered["features"]["previous_station_seq"], 10)
+        self.assertEqual(model_input(recovered)["previous_seats"], 9)
 
     def test_conflicting_positions_hold_until_the_next_consistent_snapshot(self):
         self.tracker.update(locations(0, bus(1, 9, 14)))

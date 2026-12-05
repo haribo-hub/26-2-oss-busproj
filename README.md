@@ -4,17 +4,22 @@
 
 ## 현재 상태
 
-2026-12-05 기준 원격 `main` `1de2028`에는 단건 API 조회, B1 평가기, 12월 3~4일 실측 자료, scikit-learn 공식 예제의 Ubuntu 재현 기록, B2 모델과 실측 재생 웹 화면이 병합돼 있다. 위치 반복 수집은 [PR #8](https://github.com/leseok/26-2-oss-busproj/pull/8)과 아래 실행 절을 참고한다. 과거 STEP 4 가공기와 실시간 특징 코드는 각각 [PR #16](https://github.com/leseok/26-2-oss-busproj/pull/16), [PR #20](https://github.com/leseok/26-2-oss-busproj/pull/20)에 있다. 해당 코드가 있는 작업 트리에서 각 명령을 실행한다.
-
-12월 7일 발표 전 필수 구현은 다음 차량 선택·관측마다 갱신·차량 전환, 두 기준선과 공통 로지스틱 회귀, pandas 학습 데이터 통합, 관측만/추정 추가 학습 비교, 웹 연동, 실측 재생, Ubuntu 실행 검증이다. 실시간 API 연동이 불안정하면 동일한 예측·웹 경로에서 실제 수집 기록을 재생한다. STEP 4의 가공 완료와 서비스 연동·실측 성능 검증은 별도 상태로 관리한다. [발표 완료 기준](docs/service-design.md#담당과-12월-7일-발표-완료-기준)
+6002번 강남행의 위치 수집, 과거 학습 자료 가공, 다음 차량 추적, 두 기준선과 모델 A, 실측 재생 웹 화면을 통합했다. 12월 7일 발표는 12월 3~4일 GBIS 수집 기록을 보관 모델 A로 재생한다. 브라우저에는 저장된 JSONL을 불러온다. 실제 API 응답으로 브라우저를 자동 갱신하는 기능은 후속 범위다. [발표 완료 기준](docs/service-design.md#담당과-12월-7일-발표-완료-기준)
 
 ## 시작하기
 
-[API 조회 도구](src/probe_api.py)는 Python 3의 표준 라이브러리를 사용한다. 저장소 루트에서 아래 명령으로 API 키 없이 오프라인 테스트를 실행할 수 있다.
+저장소 루트에서 가상환경을 만들고 고정된 모델 패키지를 설치한다. Ubuntu에서 가상환경을 만들 수 없으면 먼저 `sudo apt install python3-venv`를 실행한다. 아래 테스트와 실측 재생에는 API 키가 필요 없다.
 
 ~~~bash
-python3 -m unittest discover -s tests -v
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-model.txt
+python -m unittest discover -s tests -v
 ~~~
+
+## A · STEP 5 실시간 예측 입력
+
+다음 차량 선택과 STEP 4 호환 입력은 위치 JSON을 재생하거나 수집 폴더를 구독해 확인할 수 있다. Python 3.10 이상에서 `python3 -m src.live_bus_features --help`로 옵션을 확인한다. [공개 검증 ZIP 재생 절차와 B·C 입출력](docs/live-bus-features.md)
 
 ## B · 현재 좌석 기준선 평가
 
@@ -63,20 +68,29 @@ python3 -m src.seat_baseline /tmp/seat-demo.json
 
 11월 22일 표본에는 평가용 도착 정답이 0건이었다. 최신 검증 자료와 과거 카드 태그 학습·실측 평가의 범위는 [서비스 설계 기준서](docs/service-design.md#정답과-평가)를 참고한다. 자전거 대여 수요를 사용한 [scikit-learn 공식 예제의 Ubuntu 재현 기록](docs/sklearn-reproduction.md)은 별도로 확인할 수 있다.
 
-## B · 만석 위험 모델 학습·검증
+## 발표용 실측 재생
 
-PR #16의 STEP 4 학습 자료로 세 방법을 학습·평가한다. 세 방법은 현재 좌석, 과거 시간대 만석률, 공통 로지스틱 회귀다. 회귀 모델은 관측만(A)·0석 추정 추가(D)·감소 추세 추정 추가(E)의 세 조건으로 비교한다. 같은 모델로 12월 3~4일 실측 기록을 재생해 C가 읽을 판정을 만든다. 추가 패키지는 `python -m pip install -r requirements-model.txt`로 설치한다.
+위 가상환경에서 보관 모델 A의 해시를 확인한 뒤 최신 추적기로 발표용 파일을 만든다. 보관된 평가·재생 파일은 그대로 유지한다. macOS에서는 아래 `sha256sum -c -` 대신 `shasum -a 256 -c -`를 사용한다.
 
 ~~~bash
-python -m src.train_seat_model --features <prediction_features.csv> --events <arrival_events.csv> --output <모델.joblib>
-python -m src.evaluate_seat_model --features <prediction_features.csv> --events <arrival_events.csv> --artifact <모델.joblib> --output <평가.json>
-PYTHONPATH=<PR #20 src 사본> python -m src.replay_seat_model --artifact <모델.joblib> --condition a \
-  --updates <판정.jsonl> --summary <대조.json> data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
+printf '%s  %s\n' bc0a33ddb9c7e3fcff3f2ac6dc7b72b93fbf31373217145c46024c4456a6b1bb \
+  models/b2/seat_model.joblib | sha256sum -c - &&
+demo_dir=$(mktemp -d) &&
+python -m src.replay_seat_model --artifact models/b2/seat_model.joblib --condition a \
+  --updates "$demo_dir/replay_a.jsonl" --summary "$demo_dir/replay_a.json" \
+  data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip &&
+printf '%s\n' "$demo_dir/replay_a.jsonl"
 ~~~
 
-입력을 꺼내는 명령, 실행 결과, 해석과 남은 문제는 [B2 학습·검증 기록](docs/b2-model-evaluation.md)에 있다.
+~~~bash
+python3 -m http.server 8000 --bind 127.0.0.1
+~~~
 
-저장소 루트에서 `python3 -m http.server --bind 127.0.0.1`을 실행하고 브라우저에서 `http://localhost:8000/index.html`을 연다. 웹 화면이 `docs/b2-results/replay_a.jsonl`을 자동으로 읽는다. 필요하면 화면의 파일 열기 버튼에서 같은 파일을 선택한다. [웹 실행·실측 재생 검증](https://github.com/leseok/26-2-oss-busproj/pull/25)
+브라우저에서 `http://127.0.0.1:8000/index.html`을 열고 **replay_a.jsonl 파일 열기**로 첫 명령이 출력한 경로의 파일을 선택한다. 페이지가 처음 자동으로 읽는 파일은 보관본이다. 최신 발표용 파일은 384개 갱신, 차량 미선택 21건, 현재 좌석·과거 만석률·회귀 판정 각각 321·221·147건이다. 첫 도착을 직접 관측한 평가 대상 11운행은 모두 비만석이었다.
+
+Ubuntu 통합 검증에서는 같은 커밋에서 전체 테스트, 보관 모델 로드, 위 재생과 브라우저 표시를 확인한다. 시연은 차량 전환, 보류 시 이전 차량 정보 제거, 남은 정차 수, 실측과 가상 샘플 출처 표시를 확인한다. [시연 순서](docs/c4-web-check-and-demo.md#4-시연-절차-35분-실측-재생)
+
+과거 카드 태그 평가와 기존 추적기 기준 결과를 재현하는 명령은 [모델 보관 기록](models/b2/README.md#사용-방법)에 있다. 관측만(A)·0석 추정 추가(D)·감소 추세 추정 추가(E)의 비교와 한계는 [B2 평가 기록](docs/b2-model-evaluation.md)을 참고한다. [scikit-learn 원본 구조와 팀 구현](docs/b2-sklearn-oss.md)
 
 ## 실제 API 조회
 
@@ -123,22 +137,60 @@ python3 -m src.collect --interval 10 --count 3
 
 같은 차량의 12번 출발과 예솔초.호반2차.대원2차(`stationId=233002421`, 순번 `13`) 도착을 비교할 수 있도록 노선 전체의 차량 응답을 저장한다. 도착 정답 생성은 A와 B가 실측 원본으로 운행과 도착을 검증한 뒤 진행한다.
 
-2026-12-02 macOS 시험 조회 3회는 모두 저장됐다. 12:37 KST 예솔초 도착 상태에서 36석을 관측했다. 같은 운행의 12번 출발 관측이 없어 출발·도착 평가 쌍은 0건이었다. Ubuntu 실측 결과는 이 시험과 별도로 기록한다.
+2026-12-02 macOS 시험 조회 3회는 모두 저장됐다. 12:37 KST 예솔초 도착 상태에서 36석을 관측했다. 같은 운행의 12번 출발 관측이 없어 출발·도착 평가 쌍은 0건이었다. 최종 통합 때 VMware 실행 도구가 시작 오류를 반환해 Ubuntu 실제 API 호출은 미검증이다. 팀 Ubuntu에서 위 3회 명령을 실행하고 결과를 기록한다.
 
-## 6002번 과거 카드 태그 가공
+## A · 6002번 과거 카드 태그 가공
 
-예솔초 도착 시각이 2026년 1~10월 월~금 07:00 이상 09:00 미만(KST)인 6002번 강남행을 가공한다. [경기도 원자료](https://www.data.go.kr/data/15178764/fileData.do)의 `노선별 자료_2026.zip`, `운행기록표_2026.zip`을 같은 폴더에 두고, 보관한 6002번 경유 정류장 응답을 `data/2026-12-03/6002/`에 둔다. 공개 ZIP이 있는 작업 트리에서는 아래처럼 경유 정류장 자료를 준비할 수 있다. Ubuntu에서 아래 절차로 STEP 4 가공을 재현할 때는 PR #16의 `d8a493c` 또는 그 변경이 포함된 코드를 사용한다.
+예솔초 도착 시각이 2026년 1~10월 월~금 07:00 이상 09:00 미만(KST)인 6002번 강남행을 가공한다. [경기도 원자료](https://www.data.go.kr/data/15178764/fileData.do)의 `노선별 자료_2026.zip`과 `운행기록표_2026.zip`을 같은 폴더에 둔다. 아래는 과거 자료 가공을 재현할 때 쓰는 명령이다. 발표용 재생에는 이미 보관된 CSV와 모델을 사용한다. 당시 가공 환경인 Python 3.12와 pandas 2.2.3은 모델 실행 환경과 별도 가상환경에 설치한다.
 
 ~~~bash
-python3 -m venv .venv
-source .venv/bin/activate
+history_env=$(mktemp -d)/venv
+python3.12 -m venv "$history_env"
+source "$history_env/bin/activate"
 python -m pip install pandas==2.2.3
 mkdir -p data/2026-12-03/6002
 unzip -j -n data/live_validation/2026-12-03.zip '2026-12-03/6002/stations_*.json' -d data/2026-12-03/6002
-python -m src.prepare_bus_history --archives ~/Downloads --output data/processed/6002/step4_2026_local
+python -m src.prepare_bus_history --archives ~/Downloads
+deactivate
 ~~~
 
-다시 가공할 때는 `--output`에 새 디렉터리를 지정한다. 학습에는 PR #16에 게시된 `step4_2026/prediction_features.csv`와 `step2_2026/arrival_events.csv`를 사용한다. STEP 4는 예솔초 전 실제 정차 지점 11곳의 18,326개 후보 행이며 사건 CSV는 1,670행이다. 기존 10·11·12번 특징은 초기 비교에 쓴다. 파일 해시·필드·조인 예제는 [STEP 4 인계 명세](https://github.com/leseok/26-2-oss-busproj/blob/d8a493cad7f1b97cc03dc915e88727d197d6f873/data/processed/6002/step4_2026/README.md)를 참고한다. [pandas 공식 예제 재현 기록](https://github.com/leseok/26-2-oss-busproj/blob/d8a493c/docs/pandas-reproduction.md)에는 당시 실행 결과가 있다.
+최신 CSV는 기본으로 `data/processed/6002/step4_trends_2026_local/`에 저장된다. 다시 실행할 때는 `--output`으로 새 폴더를 지정한다. [최신 A·D·E 인계 명세](data/processed/6002/step4_trends_2026/README.md)에서 최신 사건 표, 18,326행의 공통 특징, 가림 검증과 조인 예제를 확인할 수 있다. [10·11·12번 기준 자료](data/processed/6002/step2_2026/README.md)는 이전 결과 대조용이다. [pandas 원본 예제 재현 기록](docs/pandas-reproduction.md)에는 기존 macOS 실행 결과가 있다.
+
+### STEP 4 · 예솔초 전 전체 접근 구간
+
+기존 특징 생성은 10·11·12번에서만 실행했다. 확장 가공기는 6002번 경유정류소 응답에서 예솔초(13번) 전 실제 정차 지점인 1번과 3~12번을 읽어, 1,666회에 대해 총 18,326개 후보 행을 만든다. 2번 기점진입전은 경유 지점이라 제외한다. 같은 사건의 모든 행은 같은 날짜 분할에 둔다. `arrival_events.csv`는 기존 1,670행과 바이트 단위로 같고, 공통 10·11·12번의 4,998행도 기존 열 값이 동일하다.
+
+| 특징 | 출발 시점 기준 정의 |
+| --- | --- |
+| `current_seats`, `feature_observed_at` | 같은 정류장에서 출발 시각까지 확인한 마지막 유효 좌석과 그 태그 시각. 미관측은 빈칸 |
+| `previous_seats`, `previous_station_seq`, `previous_observed_at` | 같은 회차의 더 앞선 실제 정차 지점에서 확인한 마지막 유효 좌석, 해당 순번과 시각 |
+| `seat_delta` | 현재 좌석 − 이전 유효 좌석. 두 값 중 하나가 비면 빈칸 |
+| `stops_left` | 현재 지점 다음부터 예솔초(포함)까지의 실제 정차 지점 수 |
+| `prediction_time`, `time_bucket`, `weekday` | 기록표 출발 시각, 30분 KST 구간, KST 요일(월=0, 일=6) |
+| `seat_observation_age_seconds` | 예측 시각 − 가장 최근 유효 좌석 관측 시각(초). 현재 좌석이 비면 이전 관측 시각을 사용하며, 현재 좌석 칸은 빈칸 유지 |
+
+시각 열은 KST 오프셋이 있는 문자열, 좌석·순번·요일·정차 지점 수·경과 시간은 정수이며 확인하지 못한 값은 빈칸이다. `event_id`와 `split`으로 두 CSV를 연결하고, `train_a`~`train_d`를 선택한다. 검증·평가에는 `eval_observed`인 관측 라벨만 쓴다. 공통 모델의 입력 후보는 좌석과 변화량, 남은 실제 정차 지점 수, 시간대·요일, 관측 경과 시간이다. 순번·관측 시각은 위치 및 시간 확인에 쓰고, 원본 ID·분할·추정 근거와 목표 정류장의 사후 관측은 모델 입력에서 제외한다.
+
+| 학습 조건 | 기존 운행 / 입력 행 | 전체 접근 운행 / 입력 행 |
+| --- | ---: | ---: |
+| A | 820 / 2,176 | 822 / 3,954 |
+| B | 821 / 2,179 | 823 / 3,961 |
+| C | 829 / 2,203 | 831 / 3,985 |
+| D | 834 / 2,211 | 836 / 3,993 |
+
+학습 표는 현재 좌석이 유효한 고유 운행과 입력 행을 각각 센 결과다. 10·11·12번에는 유효 좌석 입력이 없던 관측 라벨 운행 두 건이 앞 정류장에서 추가됐다. D의 학습용 추정 운행은 14회다. macOS에서 같은 분할 유지, 관측 시각이 예측 시각 이하인지, 이전 값과 현재 결측의 분리, 테스트 39개 통과를 확인했다. 전체 후보 행은 학습 10,923행, 검증 3,740행, 평가 3,663행이다. 유효 좌석이 있는 행은 각각 4,663행, 1,610행, 1,424행이다.
+
+현재 규칙에서 동탄2차고지는 출발 시각을 확보하지 못했고, 호수자이·아이원은 출발 시각이나 예측 시점의 회차 연결 근거가 부족해 유효 입력이 없다. 4~9번도 유효 좌석과 관측 만석 사례가 적다. 해당 구간과 주말의 성능은 확인하지 않았다.
+
+서비스에서는 예솔초에 다음 도착할 차량을 선정한 뒤 API 갱신마다 동일한 특징 구조로 판단할 계획이다. 과거 학습 표의 특징은 기록표상 출발 시점의 카드 태그이며, 이동 중·교차로 통과 시점은 실시간 API 재생으로 검증해야 한다. 실시간에서는 수신 시각, 운행 정합성, 이미 지난 실제 정차 지점을 확인해 같은 단위로 특징을 만든다. API 정류장 순번을 그대로 남은 정류장 수로 해석하기 전에 이동·출발·도착 상태와 함께 대조한다. 현재 좌석이 비면 이전값과 경과 시간을 보존하고 보류한다. [경기버스정보 위치 API 매뉴얼](https://www.gbis.go.kr/gbis2014/publicService.action?cmd=mBusLocation)
+
+과목 안내 19·24·27쪽에 대응하는 개선 근거는 정류장 하드코딩을 노선 데이터로 바꾼 구현, 기존 결과 보존, 입력 지원 범위 확대의 수치와 검증 기록이다. 모델 학습과 실시간 적용 결과는 별도 평가한다.
+
+### STEP 4 추가 · 동일 회차의 좌석 감소 추세
+
+E는 기존 D의 마지막 관측 0석에 최근 좌석 감소와 남은 정류장별 예상 소진을 종합한 학습 후보를 더한다. 마지막 좌석 수의 고정 상한은 없다. 07:00~09:00 기본 범위에서 10회를 추가했고 학습 유효 운행은 D 836회에서 E 841회로 늘었다. 9~10월 가림 시험에서 선택된 한 건은 비만석이었다. E는 동일한 관측 평가셋으로 A·D와 비교할 학습 실험이다.
+
+새 사건 CSV는 기존 A~D의 모든 열과 값을 보존하고 E 관련 사후 정보만 추가했다. 공통 특징 CSV는 기존 18,326행과 바이트 단위로 일치했다. macOS에서 저장소 테스트 46개가 통과했다. [미관측 추적, 가림 검증, B 인계](data/processed/6002/step4_trends_2026/README.md)
 
 ## 팀 역할과 협업
 

@@ -23,11 +23,16 @@ const POSITION_LABELS = {
 
 const SOURCE_LABELS = {
   observed_replay: "실측 재생",
+  synthetic: "가상 테스트",
   live: "실시간",
   realtime: "실시간"
 };
 
 const METHODS = ["current_seat", "historical_rate", "logistic_regression"];
+
+// 남은 정차 지점 수 표시용 (서비스 기준서: 예솔초 순번 13, 2번은 미정차 경유 지점)
+const DEFAULT_TARGET_STATION_SEQ = 13;
+const NON_STOP_STATION_SEQS = [2];
 
 // 기본 자동 탐색 경로 (저장소 루트 기준 ./docs/b2-results/replay_a.jsonl 우선)
 const AUTO_REPLAY_PATHS = [
@@ -38,12 +43,13 @@ const AUTO_REPLAY_PATHS = [
 
 // =========================================================================
 // 2. 파일 로드 전 확인용 기본 샘플 (GuidanceResult 형식과 동일)
+//    실측이 아닌 가상 테스트 값이므로 source_kind를 synthetic으로 둔다.
 // =========================================================================
 const SAMPLE_RECORDS = [
   {
     as_of: "2026-12-03T07:40:00+09:00",
     last_received_at: "2026-12-03T07:39:42+09:00",
-    source_kind: "observed_replay",
+    source_kind: "synthetic",
     selected: {
       vehicle_id: "경기70바1001",
       position_kind: "between_stops",
@@ -63,7 +69,7 @@ const SAMPLE_RECORDS = [
   {
     as_of: "2026-12-03T07:52:00+09:00",
     last_received_at: "2026-12-03T07:51:45+09:00",
-    source_kind: "observed_replay",
+    source_kind: "synthetic",
     selected: {
       vehicle_id: "경기70바1002",
       position_kind: "at_stop",
@@ -83,7 +89,7 @@ const SAMPLE_RECORDS = [
   {
     as_of: "2026-12-03T08:05:00+09:00",
     last_received_at: "2026-12-03T08:04:10+09:00",
-    source_kind: "observed_replay",
+    source_kind: "synthetic",
     selected: {
       vehicle_id: "경기70바1003",
       position_kind: "unknown",
@@ -103,7 +109,7 @@ const SAMPLE_RECORDS = [
   {
     as_of: "2026-12-03T08:15:00+09:00",
     last_received_at: "2026-12-03T08:14:30+09:00",
-    source_kind: "observed_replay",
+    source_kind: "synthetic",
     selected: null,
     selection_reason: "no_approaching_vehicle",
     results: {
@@ -153,6 +159,18 @@ function formatEta(etaSeconds) {
   const mins = Math.floor(etaSeconds / 60);
   const secs = Math.round(etaSeconds % 60);
   return secs > 0 ? `약 ${mins}분 ${secs}초` : `약 ${mins}분`;
+}
+
+// 다음 정차 지점부터 예솔초(목표)까지 포함해 센 정차 지점 수. 위치 근거가 없으면 null.
+function countStopsLeft(sel, targetSeq) {
+  const target = Number.isInteger(targetSeq) ? targetSeq : DEFAULT_TARGET_STATION_SEQ;
+  if (!sel || sel.position_kind === "unknown" || !Number.isInteger(sel.next_station_seq)) return null;
+  if (sel.next_station_seq > target) return null;
+  let count = 0;
+  for (let seq = sel.next_station_seq; seq <= target; seq++) {
+    if (!NON_STOP_STATION_SEQS.includes(seq)) count++;
+  }
+  return count;
 }
 
 function parseJsonl(text) {
@@ -256,7 +274,9 @@ function renderFrame(index) {
 
     const curSeq = sel.station_seq ?? "-";
     const nextSeq = sel.next_station_seq ?? "-";
-    document.getElementById("station-seq-info").textContent = `현재 순번: ${curSeq} → 다음: ${nextSeq}`;
+    const stopsLeft = countStopsLeft(sel, record.target_station_seq);
+    const stopsText = stopsLeft === null ? "예솔초까지 남은 정차: 미상" : `예솔초까지 남은 정차: ${stopsLeft}곳`;
+    document.getElementById("station-seq-info").textContent = `현재 순번: ${curSeq} → 다음: ${nextSeq} · ${stopsText}`;
     document.getElementById("eta-seconds").textContent = formatEta(sel.eta_seconds);
     document.getElementById("selection-note").textContent =
       record.selection_reason ? formatReason(record.selection_reason) : "접근 차량 선택 정상";
@@ -388,7 +408,7 @@ async function tryAutoLoadReplay() {
 
   loadRecords(
     SAMPLE_RECORDS,
-    "기본 샘플 4건을 표시 중입니다. 상단의 'replay_a.jsonl 파일 열기' 버튼으로 384건 파일을 불러오세요.",
+    "가상 테스트 샘플 4건(실측 아님)을 표시 중입니다. 상단의 'replay_a.jsonl 파일 열기' 버튼으로 384건 실측 재생 파일을 불러오세요.",
     false
   );
 }

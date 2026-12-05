@@ -13,7 +13,7 @@
 | STEP 5 실시간 특징 `live_bus_features.py` | PR #20 `c741388`의 `src/` | `364d02ff…33b4` |
 | 12월 3~4일 공개 실측 ZIP | `main`의 `data/live_validation/` | `24f6c58a…b00a`, `ceb0e175…4f93` |
 
-PR #16과 #20은 아직 병합되지 않았다. 두 PR에는 B가 수정을 요청한 리뷰가 남아 있다(아래 [남은 문제](#남은-문제)). 버전은 `requirements-model.txt`의 pandas 2.2.3, numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0이다.
+PR #16과 #20은 아직 병합되지 않았다. 두 PR에는 B가 수정을 요청한 리뷰가 남아 있다(아래 [남은 문제](#남은-문제)). 버전은 `requirements-model.txt`의 pandas 2.3.3, numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0이다. 처음에는 pandas 2.2.3으로 실행했다. 2.2.3은 Python 3.14용 배포 파일이 없어서 macOS와 Ubuntu 모두 2.3.3으로 바꿨다. macOS에서 2.3.3으로 다시 실행해 보니 테스트가 모두 통과했고, `b2-results/`의 결과 파일 5개가 바이트 단위로 같았다.
 
 ## 실행 방법
 
@@ -118,7 +118,7 @@ PR #20의 STEP 5 내부 사유는 [서비스 기준서의 표시 사유](service
 
 2026-12-05에 VMware Fusion의 Ubuntu 26.04.1 LTS(aarch64, 커널 7.0.0-38, Python 3.14.4)에서 실행했다. PR 브랜치 `d6ebee3`을 새로 클론했고, 위 "실행 방법"의 명령을 그대로 썼다. Ubuntu에서는 `sudo apt-get install python3-venv`로 가상환경 모듈을 먼저 설치해야 했다.
 
-pandas 2.2.3은 Python 3.14용 배포 파일이 없다. 그래서 Ubuntu에서는 pandas만 2.3.3으로 설치했다. numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0은 macOS와 같다.
+패키지는 `requirements-model.txt`와 같은 pandas 2.3.3, numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0을 설치했다.
 
 | 확인 항목 | 결과 |
 | --- | --- |

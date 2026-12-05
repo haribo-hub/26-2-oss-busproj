@@ -1,0 +1,65 @@
+{
+  "condition": "e",
+  "updates": 384,
+  "updates_by_date": {
+    "2026-12-03": 204,
+    "2026-12-04": 180
+  },
+  "ready_updates": {
+    "current_seat": 324,
+    "historical_rate": 225,
+    "logistic_regression": 148
+  },
+  "selected_trips": 29,
+  "unique_selected_location_points": 368,
+  "tracked_trips_with_first_arrival_state": 12,
+  "tracked_trips_with_valid_first_arrival_seats": 12,
+  "selected_trips_without_first_arrival": 18,
+  "selected_trips_with_missing_first_arrival_seats": 0,
+  "selected_trips_with_prior_prediction_and_valid_arrival": 11,
+  "direct_full_selected_trips": 0,
+  "direct_nonfull_selected_trips": 11,
+  "labeled_points": 154,
+  "all_three_ready_labeled_points": 54,
+  "errors_on_all_three_ready_points": {
+    "current_seat": {
+      "full_misses": 0,
+      "false_alarms": 0
+    },
+    "historical_rate": {
+      "full_misses": 0,
+      "false_alarms": 1
+    },
+    "logistic_regression": {
+      "full_misses": 0,
+      "false_alarms": 0
+    }
+  },
+  "methods_on_labeled_points": {
+    "current_seat": {
+      "ready_points": 130,
+      "abstained_points": 24,
+      "full_misses": 0,
+      "false_alarms": 0,
+      "nonfull_trips_with_an_alert": 0,
+      "first_alert_lead_seconds_on_full_runs": []
+    },
+    "historical_rate": {
+      "ready_points": 79,
+      "abstained_points": 75,
+      "full_misses": 0,
+      "false_alarms": 3,
+      "nonfull_trips_with_an_alert": 1,
+      "first_alert_lead_seconds_on_full_runs": []
+    },
+    "logistic_regression": {
+      "ready_points": 54,
+      "abstained_points": 100,
+      "full_misses": 0,
+      "false_alarms": 0,
+      "nonfull_trips_with_an_alert": 0,
+      "first_alert_lead_seconds_on_full_runs": []
+    }
+  },
+  "label_source": "first_target_arrival_api_observation"
+}

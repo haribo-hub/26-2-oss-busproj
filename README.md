@@ -63,6 +63,19 @@ python3 -m src.seat_baseline /tmp/seat-demo.json
 
 11월 22일 표본에는 평가용 도착 정답이 0건이었다. 최신 검증 자료와 과거 카드 태그 학습·실측 평가의 범위는 [서비스 설계 기준서](docs/service-design.md#정답과-평가)를 참고한다. 자전거 대여 수요를 사용한 [scikit-learn 공식 예제의 Ubuntu 재현 기록](docs/sklearn-reproduction.md)은 별도로 확인할 수 있다.
 
+## B · 만석 위험 모델 학습·검증
+
+PR #16의 STEP 4 학습 자료로 세 방법을 학습·평가한다. 세 방법은 현재 좌석, 과거 시간대 만석률, 공통 로지스틱 회귀다. 회귀 모델은 관측만(A)·0석 추정 추가(D)·감소 추세 추정 추가(E)의 세 조건으로 비교한다. 같은 모델로 12월 3~4일 실측 기록을 재생해 C가 읽을 판정을 만든다. 추가 패키지는 `python -m pip install -r requirements-model.txt`로 설치한다.
+
+~~~bash
+python -m src.train_seat_model --features <prediction_features.csv> --events <arrival_events.csv> --output <모델.joblib>
+python -m src.evaluate_seat_model --features <prediction_features.csv> --events <arrival_events.csv> --artifact <모델.joblib> --output <평가.json>
+PYTHONPATH=<PR #20 src 사본> python -m src.replay_seat_model --artifact <모델.joblib> --condition a \
+  --updates <판정.jsonl> --summary <대조.json> data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
+~~~
+
+입력을 꺼내는 명령, 실행 결과, 해석과 남은 문제는 [B2 학습·검증 기록](docs/b2-model-evaluation.md)에 있다.
+
 ## 실제 API 조회
 
 저장소 루트에 `.env`를 만들고 본인의 키를 입력한다. 환경변수 `GBIS_SERVICE_KEY`가 있으면 그 값을 먼저 사용한다. 키는 채팅이나 Git에 넣지 않는다. 아래 조회 명령은 저장소 루트에서 실행한다.

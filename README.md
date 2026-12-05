@@ -78,7 +78,7 @@ PYTHONPATH=<PR #20 src 사본> python -m src.replay_seat_model --artifact <모�
   --updates <판정.jsonl> --summary <대조.json> data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
 ~~~
 
-입력을 꺼내는 명령, 실행 결과, 해석과 남은 문제는 [B2 학습·검증 기록](docs/b2-model-evaluation.md)에 있다.
+입력을 꺼내는 명령, 실행 결과, 해석과 남은 문제는 [B2 학습·검증 기록](docs/b2-model-evaluation.md)에 있다. 최종 모델 파일(`models/b2/seat_model.joblib`)과 해시, 다시 학습하지 않고 쓰는 명령은 [모델 보관 기록](models/b2/README.md)에 있다. scikit-learn 원본 구조와 팀 구현의 구분은 [오픈소스 이해 보완](docs/b2-sklearn-oss.md)에 정리했다.
 
 ## 실제 API 조회
 

@@ -2,7 +2,7 @@
 
 [Issue #21](https://github.com/leseok/26-2-oss-busproj/issues/21)의 실행 기록이다. 세 판정 방법은 [서비스 설계 기준서](service-design.md#공통-특징과-예측-방법)를 따른다. 방법은 현재 좌석 기준선(`current_seat`), 과거 시간대 만석률 기준선(`historical_rate`), 공통 로지스틱 회귀(`logistic_regression`)다. 로지스틱 회귀는 관측만(A), 기존 0석 추정 추가(D), 감소 추세 추정 추가(E)의 세 학습 조건으로 비교한다.
 
-아래 수치는 2026-12-05 macOS 26.6의 Python 3.12.16 가상환경에서 실제로 실행한 결과다. **Ubuntu 재현은 아직 하지 않았다.**
+아래 수치는 2026-12-05 macOS 26.6의 Python 3.12.16 가상환경에서 실제로 실행한 결과다. 같은 날 VMware Ubuntu에서도 같은 명령으로 재현했다([Ubuntu 재현](#ubuntu-재현)).
 
 ## 입력
 
@@ -114,6 +114,21 @@ PR #20의 STEP 5 내부 사유는 [서비스 기준서의 표시 사유](service
 | `stale_position`, `stale_seats` | `stale_observation` |
 | `unattributed_moving_seats` | `unknown_current_seats` (현재 좌석 기준선은 표시 좌석으로 계속 판정) |
 
+## Ubuntu 재현
+
+2026-12-05에 VMware Fusion의 Ubuntu 26.04.1 LTS(aarch64, 커널 7.0.0-38, Python 3.14.4)에서 실행했다. PR 브랜치 `d6ebee3`을 새로 클론했고, 위 "실행 방법"의 명령을 그대로 썼다. Ubuntu에서는 `sudo apt-get install python3-venv`로 가상환경 모듈을 먼저 설치해야 했다.
+
+pandas 2.2.3은 Python 3.14용 배포 파일이 없다. 그래서 Ubuntu에서는 pandas만 2.3.3으로 설치했다. numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0은 macOS와 같다.
+
+| 확인 항목 | 결과 |
+| --- | --- |
+| `python -m unittest discover -s tests` | 50개 통과 |
+| 학습의 선택 조건·판정 기준 | A, A 0.35 · D 0.50 · E 0.50 · 과거 만석률 0.05 (macOS와 같음) |
+| `evaluation.json`, `replay_a.json` | macOS 결과와 바이트 단위로 같음 |
+| `replay_a.jsonl` | 384줄 중 119줄에서 모델 점수의 마지막 자릿수만 다르다(최대 차이 2.3×10⁻¹⁵). 판정, 보류 사유, 차량 선택은 모두 같다. |
+
+점수 차이는 CPU 구조와 수치 계산 라이브러리 차이에서 생기는 부동소수점 반올림 수준이다. 판정 기준과 비교하는 결과는 바뀌지 않았다.
+
 ## 상태
 
 | 항목 | 상태 |
@@ -121,7 +136,7 @@ PR #20의 STEP 5 내부 사유는 [서비스 기준서의 표시 사유](service
 | 학습·과거 평가·실측 재생 코드와 단위 테스트 | 구현 완료, macOS에서 실행 확인 |
 | A·D·E 같은 입력 시점 비교 | 실행 완료 (위 표) |
 | C 화면에서 `replay_a.jsonl` 표시 | 미확인 (C 연동 필요) |
-| Ubuntu에서 같은 명령 재현 | 미실시 |
+| Ubuntu에서 같은 명령 재현 | 실행 확인 (VMware Ubuntu 26.04.1, 아래) |
 | 직접 관측한 만석 도착에 대한 실측 검증 | 표본 0건, 미검증 |
 
 ## 남은 문제

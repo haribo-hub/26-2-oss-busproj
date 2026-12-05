@@ -56,32 +56,57 @@ Ubuntu에서는 `shasum -a 256 -c -` 대신 `sha256sum -c -`를 쓴다.
 
 **주의:** joblib 파일은 Python pickle이다. 불러오는 순간 코드가 실행될 수 있으므로 해시가 맞는 이 파일만 불러온다.
 
-**과거 카드 태그 평가 다시 보기** (학습 없음, PR #16 자료 필요)
+먼저 `git fetch origin main`으로 공식 저장소의 최신 이력을 받는다. PR #16·#20 병합 전이나 포크에서 실행할 때 고정 커밋이 없으면 아래 명령으로 공식 저장소의 PR 이력도 받는다.
 
 ~~~bash
-mkdir -p /tmp/b2
-git show 698b558:data/processed/6002/step4_2026/prediction_features.csv > /tmp/b2/prediction_features.csv
-git show 698b558:data/processed/6002/step4_trends_2026/arrival_events.csv > /tmp/b2/arrival_events.csv
-python -m src.evaluate_seat_model --features /tmp/b2/prediction_features.csv \
-  --events /tmp/b2/arrival_events.csv --artifact models/b2/seat_model.joblib --output /tmp/b2/evaluation.json
+git fetch https://github.com/leseok/26-2-oss-busproj.git refs/heads/main refs/pull/16/head refs/pull/20/head
 ~~~
 
-**12월 3~4일 실측 재생** (학습 없음, PR #20 추적기 필요)
+**과거 카드 태그 평가 다시 보기** (학습 없음)
 
 ~~~bash
-mkdir -p /tmp/b2/deps
-git show c741388:src/live_bus_features.py > /tmp/b2/deps/live_bus_features.py
-PYTHONPATH=/tmp/b2/deps python -m src.replay_seat_model --artifact models/b2/seat_model.joblib \
-  --condition a --updates /tmp/b2/replay_a.jsonl --summary /tmp/b2/replay_a.json \
+evaluation_dir=$(mktemp -d)
+git show 698b558:data/processed/6002/step4_2026/prediction_features.csv > "$evaluation_dir/prediction_features.csv"
+git show 698b558:data/processed/6002/step4_trends_2026/arrival_events.csv > "$evaluation_dir/arrival_events.csv"
+python -m src.evaluate_seat_model --features "$evaluation_dir/prediction_features.csv" \
+  --events "$evaluation_dir/arrival_events.csv" --artifact models/b2/seat_model.joblib \
+  --output "$evaluation_dir/evaluation.json"
+~~~
+
+**보관된 12월 3~4일 실측 재생 결과 재현** (학습 없음)
+
+기존 재생 결과는 `1de2028`의 예측 코드와 `c741388`의 추적기로 만들었다. 새 추적기가 설치된 작업 트리에서도 두 버전을 고정하도록 임시 폴더에 코드를 꺼낸다. D·E를 비교할 때는 `--condition`과 출력 파일의 조건 문자를 함께 바꾼다.
+
+~~~bash
+artifact="$PWD/models/b2/seat_model.joblib"
+replay_dir=$(mktemp -d)
+git archive 1de2028 src data/live_validation | tar -xf - -C "$replay_dir"
+git show c741388:src/live_bus_features.py > "$replay_dir/src/live_bus_features.py"
+(
+  cd "$replay_dir" &&
+  python -m src.replay_seat_model --artifact "$artifact" --condition a \
+    --updates replay_a.jsonl --summary replay_a.json \
+    data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
+)
+~~~
+
+**최신 추적기로 발표용 실측 재생** (학습 없음, PR #20 병합 이후)
+
+~~~bash
+demo_dir=$(mktemp -d)
+python -m src.replay_seat_model --artifact models/b2/seat_model.joblib --condition a \
+  --updates "$demo_dir/replay_a.jsonl" --summary "$demo_dir/replay_a.json" \
   data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
+printf '%s\n' "$demo_dir/replay_a.jsonl"
 ~~~
 
-`698b558`과 `c741388`이 로컬에 없으면 먼저 `git fetch upstream`을 실행한다. PR #16·#20이 `main`에 병합되면 `git show` 단계 대신 `main`의 파일 경로를 쓴다.
+`c1bed78` 기준 384건 중 차량 미선택 21건, 현재 좌석·과거 만석률·회귀 판정은 각각 321·221·147건이다. 브라우저의 파일 열기에서 위 경로의 JSONL을 선택한다. 보관한 기존 재생 파일의 17건 및 324·225·148건 집계는 그대로 보존한다.
 
-**STEP 5 갱신을 한 줄씩 판정** (C 연동과 같은 출력 형식)
+**저장된 STEP 5 갱신을 한 줄씩 판정** (C 연동과 같은 출력 형식)
 
 ~~~bash
-python -m src.predict --artifact models/b2/seat_model.joblib --source-kind live --stream-id <스트림 ID> < <STEP 5 갱신.jsonl>
+python -m src.predict --artifact models/b2/seat_model.joblib --condition a \
+  --source-kind observed_replay --stream-id replay-6002 < approach_updates.jsonl
 ~~~
 
 출력 필드와 보류 규칙은 [B2 기록](../../docs/b2-model-evaluation.md)과 [서비스 설계 기준서](../../docs/service-design.md#모듈-간-입출력-제안)를 따른다.

@@ -17,33 +17,9 @@ PR #16과 #20은 아직 병합되지 않았다. B는 처음에 두 PR에 수정�
 
 ## 실행 방법
 
-저장소 루트에서 실행한다. PR #16·#20의 파일은 아래처럼 Git에서 별도 폴더로 꺼낸다. 그러면 B2 브랜치에 A의 미병합 파일을 섞지 않을 수 있다.
+보관 모델의 해시 확인, 기존 결과의 재현, 최신 추적기를 사용한 발표용 재생은 [모델 보관 문서의 실행 방법](../models/b2/README.md#사용-방법)을 따른다. 당시 학습과 평가를 실행한 명령은 [PR #22 병합 시점의 기록](https://github.com/leseok/26-2-oss-busproj/blob/1de2028/docs/b2-model-evaluation.md#실행-방법)에 남아 있다.
 
-~~~bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-model.txt
-git remote add upstream https://github.com/leseok/26-2-oss-busproj.git  # 이미 있으면 생략
-git fetch upstream
-mkdir -p /tmp/b2/deps /tmp/b2/out
-git show 698b558:data/processed/6002/step4_2026/prediction_features.csv > /tmp/b2/prediction_features.csv
-git show 698b558:data/processed/6002/step4_trends_2026/arrival_events.csv > /tmp/b2/arrival_events.csv
-git show c741388:src/live_bus_features.py > /tmp/b2/deps/live_bus_features.py
-
-# 1) 학습: 1~6월 학습, 7~8월 판정 기준 선택
-python -m src.train_seat_model --features /tmp/b2/prediction_features.csv \
-  --events /tmp/b2/arrival_events.csv --output /tmp/b2/out/seat_model.joblib
-# 2) 과거 카드 태그 평가: 7~8월 검증, 9~10월 평가
-python -m src.evaluate_seat_model --features /tmp/b2/prediction_features.csv \
-  --events /tmp/b2/arrival_events.csv --artifact /tmp/b2/out/seat_model.joblib \
-  --output /tmp/b2/out/evaluation.json
-# 3) 12월 3~4일 실측 재생: B → C 판정 JSON Lines와 첫 API 도착 대조
-PYTHONPATH=/tmp/b2/deps python -m src.replay_seat_model --artifact /tmp/b2/out/seat_model.joblib \
-  --condition a --updates /tmp/b2/out/replay_a.jsonl --summary /tmp/b2/out/replay_a.json \
-  data/live_validation/2026-12-03.zip data/live_validation/2026-12-04.zip
-~~~
-
-`python -m src.predict --artifact … --source-kind live --stream-id …`는 표준 입력의 STEP 5 갱신을 한 줄씩 읽는다. 각 줄마다 C가 읽을 `GuidanceResult`를 한 줄씩 출력한다. 실행 결과는 [`b2-results/`](b2-results/)에 저장했다. `replay_a.jsonl`은 C가 화면 연동 시험에 쓸 수 있는 실측 재생 판정 384건이다.
+`python -m src.predict --artifact … --source-kind live --stream-id …`는 표준 입력의 STEP 5 갱신을 한 줄씩 읽고 C가 읽을 `GuidanceResult`를 한 줄씩 출력한다. 기존 실행 결과는 [`b2-results/`](b2-results/)에 보관한다.
 
 ## 결과 1 · 과거 카드 태그 (분할별)
 
@@ -167,7 +143,7 @@ PR #20의 STEP 5 내부 사유는 [서비스 기준서의 표시 사유](service
 
 ## Ubuntu 재현
 
-2026-12-05에 VMware Fusion의 Ubuntu 26.04.1 LTS(aarch64, 커널 7.0.0-38, Python 3.14.4)에서 실행했다. PR 브랜치 `d6ebee3`을 새로 클론했고, 위 "실행 방법"의 명령을 그대로 썼다. Ubuntu에서는 `sudo apt-get install python3-venv`로 가상환경 모듈을 먼저 설치해야 했다.
+2026-12-05에 VMware Fusion의 Ubuntu 26.04.1 LTS(aarch64, 커널 7.0.0-38, Python 3.14.4)에서 실행했다. PR 브랜치 `d6ebee3`을 새로 클론했고, 당시 PR #22에 기록한 학습·평가·재생 명령을 실행했다. Ubuntu에서는 `sudo apt-get install python3-venv`로 가상환경 모듈을 먼저 설치해야 했다.
 
 패키지는 `requirements-model.txt`와 같은 pandas 2.3.3, numpy 2.5.5, scikit-learn 1.9.1, joblib 1.6.0을 설치했다.
 
@@ -196,7 +172,7 @@ PR #20의 STEP 5 내부 사유는 [서비스 기준서의 표시 사유](service
 2026-12-05 리더 결정으로 추가 데이터 분석, 결측 보정, 모델 성능 개선은 마무리했다. 아래 항목은 발표에서 한계로 밝히고 이후 과제로 남긴다.
 
 - **PR #16 (승인, 한계 기록):** 한쪽 경계가 누락되면 E 추정이 양성으로 바뀐다. 운영 모델 A와 실측 재생에는 영향이 없다. E 비교 수치에만 한계로 표시했다.
-- **PR #20 (승인, 한계 기록):** 선두 차량이 13번을 통과 상태(`stateCd=0`)로만 잡히면 뒤 차량으로 너무 일찍 전환된다. 또 같은 `queryTime`에 충돌하는 좌석 응답이 들어오면 이전 좌석을 그대로 쓴다. 12월 3~4일 공개 ZIP의 6002번 위치 응답 384개에서는 두 경우 모두 0건이라 이번 재생 결과에는 영향이 없다. 다른 날 실시간 운영에서는 생길 수 있다. A가 수정하면 같은 모델과 입력으로 다시 재생해 비교한다.
+- **PR #20 추적기 버전:** 최신 `c1bed78`에서 13번 교차로 통과 직후의 조기 전환과 동일 서버 시각의 충돌 좌석 처리를 수정했다. 기존 `c741388`과 같은 모델·ZIP으로 비교하면 프레임 20·214·215·224가 `ambiguous_next_vehicle`로 바뀐다. 최신 추적기에서는 384건 중 차량 미선택 21건, 세 방법 판정 321·221·147건이다. 위 실행 결과 표와 보관 JSON은 기존 추적기 기준이며, 최신 발표용 재생은 별도 경로로 출력한다.
 - 평가 구간의 만석이 3운행이고 실측 재생의 직접 관측 만석은 0운행이다. 만석 탐지 성능과 점수의 확률 신뢰성은 판단하지 않는다.
 - 학습 지원 범위 밖 보류가 110건으로 많다.
 - 12번 0석 갱신에서 회귀 점수가 낮게 나오는 사례가 있다([추정 만석 4운행](#참고--실측-추정-만석-4운행의-경고-시각)).

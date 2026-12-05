@@ -39,7 +39,7 @@ PR #22를 만들 때(같은 날 17:56) 새 폴더에서 학습부터 다시 실�
 
 이 모델 파일만으로 평가와 A·D·E 재생을 다시 실행했다. 학습은 하지 않았다. 결과 7개(`evaluation.json`, `replay_{a,d,e}.json`, `replay_{a,d,e}.jsonl`)가 위 해시와 바이트 단위로 같았다. 확인 환경은 Python 3.12.16, scikit-learn 1.9.1, pandas 2.3.3, numpy 2.5.5, joblib 1.6.0, SciPy 1.18.1이다. 모델 파일은 pandas 2.2.3에서 만들었지만 2.3.3에서도 같은 결과가 나온다.
 
-Ubuntu 26.04(Python 3.14.4)에서는 `replay_a.jsonl` 384줄 중 119줄의 점수 마지막 자릿수만 다르다. 판정과 보류는 같다. 자세한 내용은 [B2 기록의 Ubuntu 재현](../../docs/b2-model-evaluation.md#ubuntu-재현)에 있다. 이 Ubuntu 실행은 같은 명령으로 다시 학습한 모델로 한 것이다. 이 보관 파일을 Ubuntu에서 직접 불러 확인하지는 않았다.
+Ubuntu 26.04(Python 3.14.4)에서는 `replay_a.jsonl` 384줄 중 119줄의 점수 마지막 자릿수만 다르다. 판정과 보류는 같다. 자세한 내용은 [B2 기록의 Ubuntu 재현](../../docs/b2-model-evaluation.md#ubuntu-재현)에 있다. 이 Ubuntu 실행은 같은 명령으로 다시 학습한 모델로 한 것이다. 이 보관 파일은 같은 VM에서 `main` `1238565`로 따로 불러 확인했다. 해시가 맞고, 발표용 재생의 선택 차량·판정·보류 사유가 macOS와 384건 모두 같다. 자세한 내용은 [보관 모델과 최신 `main` 확인](../../docs/b2-model-evaluation.md#보관-모델과-최신-main-확인)에 있다.
 
 ## 사용 방법
 

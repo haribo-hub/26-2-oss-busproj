@@ -727,16 +727,21 @@ function validateGuidanceResult(obj) {
   return null;
 }
 
-// 판정 시각·원본 수신 시각 기준 120초 만료. 만료 사유 문자열 또는 null.
+// 미래 시각은 오래된 관측보다 먼저 처리해 스트림 순서 판정에 사용하지 않는다.
 function liveExpiry(record, nowMs) {
   const checks = [["판단 시각(as_of)", record.as_of], ["위치 수신 시각(last_received_at)", record.last_received_at]];
+  let expired = null;
   for (const [label, value] of checks) {
     if (value === null || value === undefined) continue;
     const age = (nowMs - parseIsoTime(value)) / 1000;
-    if (age > LIVE_MAX_AGE_SECONDS) return `${label}이 ${Math.round(age)}초 전입니다`;
-    if (age < -LIVE_CLOCK_TOLERANCE_SECONDS) return `${label}이 현재 시각보다 ${Math.round(-age)}초 앞섭니다(시계 확인)`;
+    if (age < -LIVE_CLOCK_TOLERANCE_SECONDS) {
+      return { future: true, message: `${label}이 현재 시각보다 ${Math.round(-age)}초 앞섭니다(시계 확인)` };
+    }
+    if (age > LIVE_MAX_AGE_SECONDS && expired === null) {
+      expired = { future: false, message: `${label}이 ${Math.round(age)}초 전입니다` };
+    }
   }
-  return null;
+  return expired;
 }
 
 // 이전 차량·판정을 남기지 않는 화면 전용 보류 레코드
@@ -790,9 +795,9 @@ function renderLive(displayRecord, statusClass) {
   statusEl.className = `load-status ${statusClass}`;
 }
 
-function showLiveHold(reason, note) {
+function showLiveHold(reason, note, record = live.accepted) {
   live.note = note;
-  renderLive(liveHoldRecord(live.accepted, reason), reason === "live_waiting" ? "" : "error");
+  renderLive(liveHoldRecord(record, reason), reason === "live_waiting" ? "" : "error");
 }
 
 async function fetchLatest() {
@@ -860,11 +865,21 @@ function handleLiveOutcome(outcome) {
   }
 
   const incoming = outcome.data;
+  const nowMs = Date.now();
   live.everReceived = true;
+  const incomingExpiry = liveExpiry(incoming, nowMs);
+  if (incomingExpiry?.future) {
+    const keepReason = !incoming.selected && incoming.selection_reason;
+    showLiveHold(keepReason || "stale_observation", `만료: ${incomingExpiry.message}`, incoming);
+    return;
+  }
+
   let note = "";
   if (incoming.stream_id !== live.streamId) {
     const incomingTime = parseIsoTime(incoming.as_of);
-    const acceptedTime = parseIsoTime(live.accepted?.as_of);
+    // 브라우저 시계가 뒤로 이동해 직전 수용 시각이 미래가 된 경우도 복구할 수 있다.
+    const acceptedTime = live.accepted && !liveExpiry(live.accepted, nowMs)?.future
+      ? parseIsoTime(live.accepted.as_of) : null;
     if (live.retiredStreamIds.has(incoming.stream_id) ||
         (acceptedTime !== null && incomingTime <= acceptedTime)) {
       note = "이전 실행 스트림 무시";
@@ -885,10 +900,10 @@ function handleLiveOutcome(outcome) {
   }
   // 같은 update_id는 내용을 바꾸지 않는다. 보류 화면이었다면 아래에서 그 내용으로 복구한다.
 
-  const expired = liveExpiry(live.accepted, Date.now());
+  const expired = liveExpiry(live.accepted, nowMs);
   if (expired) {
     const keepReason = !live.accepted.selected && live.accepted.selection_reason;
-    showLiveHold(keepReason || "stale_observation", `만료: ${expired}`);
+    showLiveHold(keepReason || "stale_observation", `만료: ${expired.message}`);
     return;
   }
 

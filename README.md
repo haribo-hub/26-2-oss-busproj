@@ -4,7 +4,7 @@
 
 ## 현재 상태
 
-6002번 강남행의 위치 수집, 과거 학습 자료 가공, 다음 차량 추적, 두 기준선과 모델 A, 실측 재생 웹 화면을 통합했다. 12월 7일 발표는 12월 3~4일 GBIS 수집 기록을 보관 모델 A로 재생한다. 브라우저에는 저장된 JSONL을 불러온다. 실제 API 응답으로 브라우저를 자동 갱신하는 기능은 후속 범위다. [발표 완료 기준](docs/service-design.md#담당과-12월-7일-발표-완료-기준)
+6002번 강남행의 위치 수집, 과거 학습 자료 가공, 다음 차량 추적, 두 기준선과 모델 A, 실측 재생 웹 화면을 통합했다. 실시간 백엔드는 GBIS 위치 응답으로 `latest.json`을 갱신한다. 브라우저 자동 갱신은 별도 작업이다. 12월 7일 발표는 12월 3~4일 GBIS 수집 기록을 보관 모델 A로 재생한다. [발표 완료 기준](docs/service-design.md#담당과-12월-7일-발표-완료-기준)
 
 ## 시작하기
 
@@ -83,7 +83,12 @@ printf '%s\n' "$demo_dir/replay_a.jsonl"
 ~~~
 
 ~~~bash
-python3 -m http.server 8000 --bind 127.0.0.1
+export BUS_WEB_DIR="$(mktemp -d)"
+mkdir -p "$BUS_WEB_DIR/docs/b2-results"
+cp index.html app.js style.css "$BUS_WEB_DIR/"
+cp docs/b2-results/replay_a.jsonl "$BUS_WEB_DIR/docs/b2-results/"
+printf 'BUS_WEB_DIR=%s\n' "$BUS_WEB_DIR"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$BUS_WEB_DIR"
 ~~~
 
 브라우저에서 `http://127.0.0.1:8000/index.html`을 열고 **replay_a.jsonl 파일 열기**로 첫 명령이 출력한 경로의 파일을 선택한다. 페이지가 처음 자동으로 읽는 파일은 보관본이다. 최신 발표용 파일은 384개 갱신, 차량 미선택 21건, 현재 좌석·과거 만석률·회귀 판정 각각 321·221·147건이다. 첫 도착을 직접 관측한 평가 대상 11운행은 모두 비만석이었다.
@@ -138,6 +143,46 @@ python3 -m src.collect --interval 10 --count 3
 같은 차량의 12번 출발과 예솔초.호반2차.대원2차(`stationId=233002421`, 순번 `13`) 도착을 비교할 수 있도록 노선 전체의 차량 응답을 저장한다. 도착 정답 생성은 A와 B가 실측 원본으로 운행과 도착을 검증한 뒤 진행한다.
 
 2026-12-02 macOS 시험 조회 3회는 모두 저장됐다. 12:37 KST 예솔초 도착 상태에서 36석을 관측했다. 같은 운행의 12번 출발 관측이 없어 출발·도착 평가 쌍은 0건이었다. 최종 통합 때 VMware 실행 도구가 시작 오류를 반환해 Ubuntu 실제 API 호출은 미검증이다. 팀 Ubuntu에서 위 3회 명령을 실행하고 결과를 기록한다.
+
+## A · 실시간 백엔드 실행
+
+위의 발표용 실측 재생과 같은 공개 폴더를 사용한다. HTTP 서버는 공개 폴더만 서비스한다. 폴더에는 정적 파일을 복사하고 저장소·`.env`·원본을 가리키는 심볼릭 링크를 두지 않는다. 백엔드는 저장소 밖의 `latest.json`만 갱신하고 원본 조회 기록은 `data/raw/`에 저장한다.
+
+별도 터미널에서 저장소 루트의 가상환경을 활성화하고, 서버에 지정한 공개 폴더의 절대 경로를 `BUS_WEB_DIR`에 설정한다. 위치와 경유 정류소 API를 사용할 수 있는 키가 필요하다.
+
+~~~bash
+python -m src.run_live --output "$BUS_WEB_DIR/latest.json" --count 3
+curl -fsS http://127.0.0.1:8000/latest.json | python -m json.tool
+~~~
+
+`--count 3`은 발행 세 번 뒤 종료하는 검증 옵션이다. 약 2분에 걸쳐 `갱신 1`부터 `갱신 3`이 찍힌다. 각 위치 요청 시작 간격은 60초이며, 계속 수집할 때는 `--count`를 생략하고 Ctrl+C로 종료한다. 인증서 오류가 있으면 신뢰할 수 있는 PEM을 `--ca-file`로 지정한다.
+
+응답 한 건은 기존 `GuidanceResult` 형식이다. 같은 실행에서는 `stream_id`가 고정되고 `update_id`는 1부터 증가한다. `as_of`는 판단 시각, `last_received_at`은 마지막으로 수용한 위치 응답 시각이다. 조회 실패 시 보류를 발행하며 기존 마지막 수신 시각은 유지한다. 위치·좌석의 120초 기준은 기존 추적기와 예측기가 적용한다. 파일의 변경이 멈추면 웹은 자체 만료 검사를 적용한다. 실제 GBIS 입력은 `live`, 기존 실측 재생은 `observed_replay`로 표시한다.
+
+아래는 C가 보류 표시를 확인할 때 사용할 수 있는 가상 예시다.
+
+~~~json
+{
+  "stream_id": "sample-6002",
+  "update_id": 2,
+  "source_kind": "synthetic",
+  "route_id": "233000136",
+  "direction": "gangnam",
+  "target_station_id": "233002421",
+  "target_station_seq": 13,
+  "as_of": "2026-12-07T07:01:00+09:00",
+  "last_received_at": "2026-12-07T07:00:00+09:00",
+  "selected": null,
+  "selection_reason": "api_unavailable",
+  "results": {
+    "current_seat": {"prediction_status": "abstained", "predicted_full": null, "abstain_reason": "api_unavailable", "score": null},
+    "historical_rate": {"prediction_status": "abstained", "predicted_full": null, "abstain_reason": "api_unavailable", "score": null},
+    "logistic_regression": {"prediction_status": "abstained", "predicted_full": null, "abstain_reason": "api_unavailable", "score": null}
+  }
+}
+~~~
+
+12월 7일 07:00~09:00 KST에 실제 GBIS 검증을 할 때는 정상 위치 기록과 `source_kind=live`인 갱신, 예솔초 도착 전 `results.logistic_regression.prediction_status=ready`를 확인한다. 결과가 계속 보류되면 `abstain_reason`과 수신 시각을 기록한다. HTTP 서버에서 `/.env`, `/models/b2/seat_model.joblib`, `/data/raw/` 요청은 모두 404여야 한다.
 
 ## A · 6002번 과거 카드 태그 가공
 

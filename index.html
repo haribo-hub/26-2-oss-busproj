@@ -3,53 +3,112 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>광역버스 만석 위험 예측 안내 · 실측 재생 데모</title>
+  <title>6002번 광역버스 · 예솔초 만석 위험 안내</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="top-stripe" aria-hidden="true"></div>
-
-  <main class="container">
-    <!-- 상단 헤더: 출처 배지, 시각 정보, 파일 로드 -->
-    <header class="panel header-panel">
-      <div class="header-top">
-        <div class="badge-group">
-          <span class="badge badge-source" id="source-kind-badge">샘플 모드</span>
-          <span class="badge badge-frame" id="frame-counter">1 / 4</span>
+  <main class="page">
+    <!-- 1. 핵심 안내 -->
+    <section class="service-card" aria-labelledby="route-title">
+      <header class="service-header">
+        <div class="header-top">
+          <p class="route-context">예솔초 · 서울 방향</p>
+          <span id="source-kind-badge" class="mode-pill">불러오는 중</span>
         </div>
+        <h1 id="route-title" class="route-title">6002번 광역버스</h1>
+        <div class="header-meta">
+          <span id="update-status" class="update-status">데이터 확인 중</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="last-observed">마지막 관측 <strong id="last-received-time">-</strong></span>
+          <a class="mode-link" id="mode-link" href="?mode=live">실시간 보기</a>
+        </div>
+      </header>
 
-        <a class="btn btn-chip" id="mode-link" href="?mode=live">실시간 보기</a>
-        <label class="file-btn" for="jsonl-file-input">
-          replay_a.jsonl 파일 열기
-          <input type="file" id="jsonl-file-input" accept=".jsonl,.json,.txt" hidden />
-        </label>
+      <div class="summary-grid">
+        <article id="seat-card" class="summary-card seat-card" aria-live="polite">
+          <p class="card-label">현재 잔여 좌석</p>
+          <p id="remaining-seats" class="seat-value">-</p>
+          <p id="seat-sub-note" class="card-note">현재 차량 관측 정보</p>
+          <p id="vehicle-meta" class="card-meta"></p>
+        </article>
+
+        <article id="risk-card" class="summary-card risk-card is-hold" aria-live="polite">
+          <p class="card-label">예솔초 도착 시</p>
+          <p id="risk-verdict" class="risk-verdict">판단 보류</p>
+          <p id="risk-score" class="risk-score">위험 점수 -</p>
+          <p id="risk-note" class="card-note"></p>
+        </article>
+      </div>
+      <p class="score-disclaimer">위험 점수는 예측 모델(로지스틱 회귀)의 출력값이며, 실제 만석 발생 확률과는 다를 수 있습니다.</p>
+
+      <section class="route-section" aria-label="버스 위치와 목표 정류장까지의 이동">
+        <div id="route-track" class="route-track" hidden></div>
+        <div id="route-empty" class="route-empty">
+          <p class="route-empty-title">안내 대상 차량 없음</p>
+          <p id="selection-reason-text" class="route-empty-reason">-</p>
+        </div>
+        <p id="route-caption" class="route-caption">목표 정류장까지의 이동 흐름</p>
+      </section>
+
+      <!-- 2. 상세 분석 (기본 접힘) -->
+      <details id="analysis-details" class="analysis">
+        <summary>
+          <span class="analysis-title">상세 분석 · 예측 방법 비교</span>
+          <span class="analysis-hint">핵심 안내는 로지스틱 회귀 판정만 사용합니다</span>
+        </summary>
+        <div class="method-list">
+          <div id="row-logistic_regression" class="method-row is-primary">
+            <div class="method-name">로지스틱 회귀 <span class="method-tag">운영 모델</span></div>
+            <div class="method-result">
+              <span id="verdict-logistic_regression" class="method-verdict">-</span>
+              <span id="score-logistic_regression" class="method-score">-</span>
+            </div>
+            <p id="reason-logistic_regression" class="method-reason"></p>
+          </div>
+          <div id="row-current_seat" class="method-row">
+            <div class="method-name">현재 좌석 기준선 <span class="method-tag is-muted">비교용</span></div>
+            <div class="method-result">
+              <span id="verdict-current_seat" class="method-verdict">-</span>
+              <span id="score-current_seat" class="method-score">-</span>
+            </div>
+            <p id="reason-current_seat" class="method-reason"></p>
+          </div>
+          <div id="row-historical_rate" class="method-row">
+            <div class="method-name">과거 시간대 만석률 기준선 <span class="method-tag is-muted">비교용</span></div>
+            <div class="method-result">
+              <span id="verdict-historical_rate" class="method-verdict">-</span>
+              <span id="score-historical_rate" class="method-score">-</span>
+            </div>
+            <p id="reason-historical_rate" class="method-reason"></p>
+          </div>
+        </div>
+        <dl class="vehicle-facts">
+          <div><dt>차량 ID</dt><dd id="vehicle-id">-</dd></div>
+          <div><dt>위치 상태</dt><dd id="position-kind">-</dd></div>
+          <div><dt>정류장 순번</dt><dd id="station-seq-info">-</dd></div>
+          <div><dt>도착 예정</dt><dd id="eta-seconds">-</dd></div>
+          <div><dt>판단 시각</dt><dd id="as-of-time">-</dd></div>
+          <div><dt>위치 수신</dt><dd id="vehicle-received-at">-</dd></div>
+        </dl>
+        <p class="analysis-foot">위험 점수(score)는 0~1 출력값을 백분율로만 바꿔 표시합니다. 현재 좌석 기준선은 점수가 없습니다.</p>
+      </details>
+    </section>
+
+    <!-- 3. 실측 재생 컨트롤 (보조) -->
+    <section id="replay-panel" class="replay-panel" aria-label="실측 재생 컨트롤">
+      <div class="replay-head">
+        <h2>실측 재생</h2>
+        <span id="frame-counter" class="frame-counter">0 / 0</span>
       </div>
 
-      <div class="title-area">
-        <h1 class="app-title" id="route-title">광역버스 만석 위험 예측 안내</h1>
-        <p class="time-meta">
-          판단 시각(as_of): <strong id="as-of-time">-</strong>
-          <span class="sep">|</span>
-          마지막 위치 응답(last_received_at): <strong id="last-received-time">-</strong>
-        </p>
-      </div>
-
-      <p class="load-status" id="load-status">
-        로컬 샘플 데이터를 표시 중입니다. <code>replay_a.jsonl</code> 파일을 열면 384건 실측 재생을 시작할 수 있습니다.
-      </p>
-    </header>
-
-    <!-- 재생 컨트롤 바 -->
-    <section class="panel replay-panel" aria-label="재생 제어">
       <div class="replay-controls">
-        <div class="btn-group">
+        <div class="btn-row">
           <button type="button" class="btn btn-primary" id="btn-play">▶ 재생</button>
           <button type="button" class="btn" id="btn-prev">◀ 이전</button>
           <button type="button" class="btn" id="btn-next">다음 ▶</button>
           <button type="button" class="btn" id="btn-reset">처음</button>
         </div>
-
-        <div class="speed-group">
+        <div class="speed-control">
           <label for="speed-select">속도</label>
           <select id="speed-select" class="select-input">
             <option value="1200">0.5x</option>
@@ -60,156 +119,37 @@
         </div>
       </div>
 
-      <div class="scrubber-row">
-        <input type="range" id="frame-slider" min="0" max="0" value="0" aria-label="재생 프레임 위치" />
-      </div>
+      <input type="range" id="frame-slider" class="frame-slider" min="0" max="0" value="0" aria-label="재생 프레임 위치" />
 
-      <!-- 발표 시연용 빠른 이동 버튼 -->
       <div class="jump-row">
-        <span class="jump-label">시연용 빠른 이동:</span>
+        <span class="jump-label">시연용 빠른 이동</span>
         <button type="button" class="btn btn-chip" id="btn-jump-full">다음 만석 위험</button>
         <button type="button" class="btn btn-chip" id="btn-jump-abstain">다음 보류</button>
         <button type="button" class="btn btn-chip" id="btn-jump-unselected">차량 미선택(null)</button>
         <button type="button" class="btn btn-chip" id="btn-jump-unknown-seat">좌석 미상(null)</button>
       </div>
-    </section>
 
-    <!-- 선택된 차량 정보 영역 -->
-    <section class="panel vehicle-panel" id="vehicle-panel">
-      <div class="section-head">
-        <h2>선택된 안내 차량 (selected)</h2>
-        <span class="tag" id="vehicle-status-tag">확인 중</span>
+      <div class="file-row">
+        <label class="btn file-btn" for="jsonl-file-input">
+          replay_a.jsonl 파일 열기
+          <input type="file" id="jsonl-file-input" accept=".jsonl,.json,.txt" hidden />
+        </label>
+        <p id="load-status" class="load-status">재생 파일을 확인하는 중입니다.</p>
       </div>
 
-      <!-- 차량이 선택된 경우 -->
-      <div class="vehicle-grid" id="vehicle-details">
-        <div class="info-box seat-box" id="seat-box">
-          <span class="info-label">현재 잔여 좌석</span>
-          <strong class="seat-big" id="remaining-seats">-</strong>
-          <span class="info-sub" id="seat-sub-note">API 관측값 기준</span>
-        </div>
+      <dl class="stats-grid">
+        <div><dt>전체</dt><dd id="stat-total">0건</dd></div>
+        <div><dt>차량 미선택</dt><dd id="stat-unselected">0건</dd></div>
+        <div><dt>현재 좌석 판정</dt><dd id="stat-ready-current">0건</dd></div>
+        <div><dt>과거 만석률 판정</dt><dd id="stat-ready-history">0건</dd></div>
+        <div><dt>로지스틱 회귀 판정</dt><dd id="stat-ready-logreg">0건</dd></div>
+      </dl>
 
-        <div class="info-box">
-          <span class="info-label">차량 ID</span>
-          <strong class="info-val" id="vehicle-id">-</strong>
-          <span class="info-sub" id="vehicle-received-at">수신 시각: -</span>
-        </div>
-
-        <div class="info-box">
-          <span class="info-label">현재 위치 상태</span>
-          <strong class="info-val" id="position-kind">-</strong>
-          <span class="info-sub" id="station-seq-info">정류장 순번: -</span>
-        </div>
-
-        <div class="info-box">
-          <span class="info-label">도착 예정(ETA)</span>
-          <strong class="info-val" id="eta-seconds">-</strong>
-          <span class="info-sub" id="selection-note">접근 차량 선택 정상</span>
-        </div>
-      </div>
-
-      <!-- selected === null 인 경우 -->
-      <div class="unselected-box" id="vehicle-unselected" hidden>
-        <strong class="unselected-title">안내 대상 차량 없음 (selected: null)</strong>
-        <p class="unselected-reason" id="selection-reason-text">-</p>
-      </div>
-    </section>
-
-    <!-- 3가지 예측 방법 비교 카드 -->
-    <section class="methods-section" aria-label="예측 방법별 판정 결과">
-      <div class="section-head methods-head">
-        <h2>방법별 만석 위험 판정 비교 (results)</h2>
-        <span class="rule-hint">※ 모델 점수(score)는 확률(%)이나 잔여 좌석 수가 아닙니다.</span>
-      </div>
-
-      <div class="methods-grid">
-        <!-- 1. 현재 좌석 기준선 -->
-        <article class="panel method-card" id="card-current_seat">
-          <div class="method-top">
-            <div>
-              <span class="method-key">current_seat</span>
-              <h3>현재 좌석 기준선</h3>
-            </div>
-            <span class="status-pill" id="pill-current_seat">보류</span>
-          </div>
-          <div class="verdict-text" id="verdict-current_seat">보류</div>
-          <p class="reason-text" id="reason-current_seat">-</p>
-          <div class="score-row">
-            <span>모델 점수 (score)</span>
-            <strong id="score-current_seat">-</strong>
-          </div>
-        </article>
-
-        <!-- 2. 과거 만석률 -->
-        <article class="panel method-card" id="card-historical_rate">
-          <div class="method-top">
-            <div>
-              <span class="method-key">historical_rate</span>
-              <h3>과거 시간대 만석률</h3>
-            </div>
-            <span class="status-pill" id="pill-historical_rate">보류</span>
-          </div>
-          <div class="verdict-text" id="verdict-historical_rate">보류</div>
-          <p class="reason-text" id="reason-historical_rate">-</p>
-          <div class="score-row">
-            <span>모델 점수 (score)</span>
-            <strong id="score-historical_rate">-</strong>
-          </div>
-        </article>
-
-        <!-- 3. 로지스틱 회귀 모델 -->
-        <article class="panel method-card featured" id="card-logistic_regression">
-          <div class="method-top">
-            <div>
-              <span class="method-key">logistic_regression</span>
-              <h3>로지스틱 회귀 모델</h3>
-            </div>
-            <span class="status-pill" id="pill-logistic_regression">보류</span>
-          </div>
-          <div class="verdict-text" id="verdict-logistic_regression">보류</div>
-          <p class="reason-text" id="reason-logistic_regression">-</p>
-          <div class="score-row">
-            <span>모델 점수 (score)</span>
-            <strong id="score-logistic_regression">-</strong>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 전체 파일 집계 요약 및 원시 JSON 확인 -->
-    <footer class="panel summary-panel">
-      <div class="summary-top">
-        <h2>로드된 재생 파일 집계</h2>
+      <div class="json-row">
         <button type="button" class="btn btn-chip" id="btn-toggle-json">현재 프레임 JSON 보기</button>
       </div>
-
-      <div class="stats-grid">
-        <div class="stat-item">
-          <span>전체 갱신 건수</span>
-          <strong id="stat-total">0건</strong>
-        </div>
-        <div class="stat-item">
-          <span>차량 미선택(null)</span>
-          <strong id="stat-unselected">0건</strong>
-        </div>
-        <div class="stat-item">
-          <span>현재 좌석 판정</span>
-          <strong id="stat-ready-current">0건</strong>
-        </div>
-        <div class="stat-item">
-          <span>과거 만석률 판정</span>
-          <strong id="stat-ready-history">0건</strong>
-        </div>
-        <div class="stat-item">
-          <span>회귀 모델 판정</span>
-          <strong id="stat-ready-logreg">0건</strong>
-        </div>
-      </div>
-
-      <div class="json-drawer" id="json-drawer" hidden>
-        <pre id="json-preview"></pre>
-      </div>
-    </footer>
+      <pre id="json-drawer" class="json-drawer" hidden><code id="json-preview"></code></pre>
+    </section>
   </main>
 
   <script src="app.js"></script>

@@ -208,7 +208,48 @@ function renderSummaryStats() {
 
 // =========================================================================
 // 6. 단일 프레임 렌더링 (기준서 규칙 엄격 적용)
+//    핵심 안내(오른쪽 카드)는 운영 모델인 로지스틱 회귀 판정만 쓴다.
+//    현재 좌석·과거 만석률 기준선은 접힌 상세 분석에서만 보여 준다.
 // =========================================================================
+
+// 6002번 서울 방향 정류장명: GBIS busRouteStationList 응답
+// (data/live_validation/2026-12-03.zip, stations_20261203T010335951148Z.json) 순번 1~13.
+// 2번은 미정차 경유 지점이라 노선도에 그리지 않는다.
+const ROUTE_6002_ID = "233000136";
+const STATION_NAMES_6002 = {
+  1: "동탄2차고지",
+  3: "호수자이.아이원",
+  4: "금호어울림.계룡리슈빌",
+  5: "아이파크.센트럴시티",
+  6: "자연앤자이.센트리체",
+  7: "호수공원행복주택.레이크시티",
+  8: "레이크파크뷰",
+  9: "서희스타힐스.단독주택",
+  10: "창의고",
+  11: "한신더휴",
+  12: "베라체아파트",
+  13: "예솔초.호반2차.대원2차"
+};
+
+function stationName(record, seq) {
+  if (record.route_id && record.route_id !== ROUTE_6002_ID) return null;
+  return STATION_NAMES_6002[seq] || null;
+}
+
+function shortStationName(record, seq) {
+  const full = stationName(record, seq);
+  return full ? full.split(".")[0] : `${seq}번`;
+}
+
+function formatClock(val) {
+  const text = formatTimeText(val);
+  return text === "-" ? "-" : text.slice(11) || text;
+}
+
+function formatScorePercent(score) {
+  return typeof score === "number" && !Number.isNaN(score) ? `${(score * 100).toFixed(2)}%` : null;
+}
+
 function renderFrame(index) {
   if (!state.records.length) return;
   state.currentIndex = Math.max(0, Math.min(index, state.records.length - 1));
@@ -221,109 +262,224 @@ function renderFrame(index) {
 
   const sourceBadge = document.getElementById("source-kind-badge");
   const sourceLabel = SOURCE_LABELS[record.source_kind] || record.source_kind || "미지정";
-  if (state.isLoadedFile) {
+  if (state.isLoadedFile && record.source_kind !== "synthetic") {
     sourceBadge.textContent = sourceLabel;
-    sourceBadge.className = "badge badge-source is-replay";
+    sourceBadge.className = "mode-pill";
   } else {
-    sourceBadge.textContent = `${sourceLabel} (샘플)`;
-    sourceBadge.className = "badge badge-source is-sample";
+    sourceBadge.textContent = state.isLoadedFile ? sourceLabel : `${sourceLabel} (샘플)`;
+    sourceBadge.className = "mode-pill is-sample";
   }
+  const update = document.getElementById("update-status");
+  update.textContent = `${sourceLabel} · ${state.currentIndex + 1} / ${state.records.length}번째 기록`;
+  update.className = "update-status";
 
-  document.getElementById("as-of-time").textContent = formatTimeText(record.as_of);
   document.getElementById("last-received-time").textContent = formatTimeText(record.last_received_at);
+  document.getElementById("as-of-time").textContent = formatTimeText(record.as_of);
 
-  const vehicleDetails = document.getElementById("vehicle-details");
-  const vehicleUnselected = document.getElementById("vehicle-unselected");
-  const vehicleTag = document.getElementById("vehicle-status-tag");
-
-  if (!record.selected) {
-    vehicleDetails.hidden = true;
-    vehicleUnselected.hidden = false;
-    vehicleTag.textContent = "차량 미선택";
-    vehicleTag.className = "tag amber";
-    document.getElementById("selection-reason-text").textContent = formatReason(record.selection_reason);
-  } else {
-    vehicleDetails.hidden = false;
-    vehicleUnselected.hidden = true;
-    vehicleTag.textContent = "안내 차량 선택됨";
-    vehicleTag.className = "tag blue";
-
-    const sel = record.selected;
-    const seatBox = document.getElementById("seat-box");
-    const seatEl = document.getElementById("remaining-seats");
-    const seatNote = document.getElementById("seat-sub-note");
-
-    if (sel.remaining_seats === null || sel.remaining_seats === undefined) {
-      seatBox.className = "info-box seat-box is-unknown";
-      seatEl.textContent = "좌석 미상";
-      seatNote.textContent = "좌석 값 누락 (0석과 별도 처리)";
-    } else if (sel.remaining_seats === 0) {
-      seatBox.className = "info-box seat-box is-zero";
-      seatEl.textContent = "0석";
-      seatNote.textContent = "현재 관측 기준 만석 (0석)";
-    } else {
-      seatBox.className = "info-box seat-box";
-      seatEl.textContent = `${sel.remaining_seats}석`;
-      seatNote.textContent = "유효 관측 잔여 좌석";
-    }
-
-    document.getElementById("vehicle-id").textContent = sel.vehicle_id || "식별 불가";
-    document.getElementById("vehicle-received-at").textContent = `수신: ${formatTimeText(sel.received_at)}`;
-    document.getElementById("position-kind").textContent =
-      POSITION_LABELS[sel.position_kind] || sel.position_kind || "미상";
-
-    const curSeq = sel.station_seq ?? "-";
-    const nextSeq = sel.next_station_seq ?? "-";
-    const stopsLeft = countStopsLeft(sel, record.target_station_seq);
-    const stopsText = stopsLeft === null ? "예솔초까지 남은 정차: 미상" : `예솔초까지 남은 정차: ${stopsLeft}곳`;
-    document.getElementById("station-seq-info").textContent = `현재 순번: ${curSeq} → 다음: ${nextSeq} · ${stopsText}`;
-    document.getElementById("eta-seconds").textContent = formatEta(sel.eta_seconds);
-    document.getElementById("selection-note").textContent =
-      record.selection_reason ? formatReason(record.selection_reason) : "접근 차량 선택 정상";
-  }
+  renderSeatCard(record);
+  renderRiskCard(record.results?.logistic_regression || null);
+  renderRoute(record);
 
   for (const method of METHODS) {
-    renderMethodCard(method, record.results?.[method] || null);
+    renderMethodRow(method, record.results?.[method] || null);
   }
+
+  const sel = record.selected;
+  document.getElementById("vehicle-id").textContent = sel ? sel.vehicle_id || "식별 불가" : "-";
+  document.getElementById("position-kind").textContent =
+    sel ? POSITION_LABELS[sel.position_kind] || sel.position_kind || "미상" : "-";
+  document.getElementById("station-seq-info").textContent =
+    sel ? `${sel.station_seq ?? "-"} → ${sel.next_station_seq ?? "-"}` : "-";
+  document.getElementById("eta-seconds").textContent = sel ? formatEta(sel.eta_seconds) : "-";
+  document.getElementById("vehicle-received-at").textContent = sel ? formatTimeText(sel.received_at) : "-";
 
   document.getElementById("json-preview").textContent = JSON.stringify(record, null, 2);
 }
 
-function renderMethodCard(methodKey, res) {
-  const card = document.getElementById(`card-${methodKey}`);
-  const pill = document.getElementById(`pill-${methodKey}`);
+function renderSeatCard(record) {
+  const card = document.getElementById("seat-card");
+  const value = document.getElementById("remaining-seats");
+  const note = document.getElementById("seat-sub-note");
+  const meta = document.getElementById("vehicle-meta");
+  const sel = record.selected;
+
+  if (!sel) {
+    card.className = "summary-card seat-card is-none";
+    value.textContent = "—";
+    note.textContent = "안내 대상 차량 없음";
+    meta.textContent = "";
+    return;
+  }
+  if (sel.remaining_seats === null || sel.remaining_seats === undefined) {
+    card.className = "summary-card seat-card is-unknown";
+    value.textContent = "좌석 미상";
+    note.textContent = "좌석 값이 수신되지 않았습니다 (0석과 다름)";
+  } else if (sel.remaining_seats === 0) {
+    card.className = "summary-card seat-card is-zero";
+    value.textContent = "0석";
+    note.textContent = "현재 차량 관측 정보 · 지금 빈 좌석 없음";
+  } else {
+    card.className = "summary-card seat-card";
+    value.textContent = `${sel.remaining_seats}석`;
+    note.textContent = "현재 차량 관측 정보";
+  }
+  meta.textContent = `차량 ${sel.vehicle_id || "식별 불가"} · ${formatClock(sel.received_at)} 수신`;
+}
+
+function renderRiskCard(res) {
+  const card = document.getElementById("risk-card");
+  const verdict = document.getElementById("risk-verdict");
+  const score = document.getElementById("risk-score");
+  const note = document.getElementById("risk-note");
+  const percent = formatScorePercent(res?.score);
+
+  if (!res || res.prediction_status !== "ready" || typeof res.predicted_full !== "boolean") {
+    card.className = "summary-card risk-card is-hold";
+    verdict.textContent = "판단 보류";
+    score.textContent = "위험 점수 —";
+    note.textContent = formatReason(res?.abstain_reason);
+  } else if (res.predicted_full) {
+    card.className = "summary-card risk-card is-full";
+    verdict.textContent = "만석 위험";
+    score.textContent = `위험 점수 ${percent ?? "—"}`;
+    note.textContent = "도착할 때 빈 좌석이 없을 위험이 있습니다.";
+  } else {
+    card.className = "summary-card risk-card is-safe";
+    verdict.textContent = "여유 예상";
+    score.textContent = `위험 점수 ${percent ?? "—"}`;
+    note.textContent = "도착할 때 좌석 여유가 있을 것으로 예상합니다.";
+  }
+}
+
+// 수평 노선도: 이전 정차 지점 1곳 → 현재 위치 → 남은 정차 지점 → 예솔초
+function renderRoute(record) {
+  const track = document.getElementById("route-track");
+  const empty = document.getElementById("route-empty");
+  const caption = document.getElementById("route-caption");
+  const sel = record.selected;
+  const target = Number.isInteger(record.target_station_seq) ? record.target_station_seq : DEFAULT_TARGET_STATION_SEQ;
+  const stops = [];
+  for (let seq = 1; seq <= target; seq++) if (!NON_STOP_STATION_SEQS.includes(seq)) stops.push(seq);
+
+  const anchor = sel?.station_seq;
+  const atStop = sel?.position_kind === "at_stop";
+  const between = sel?.position_kind === "between_stops";
+  const anchorIdx = stops.indexOf(anchor);
+  const usable = sel && (atStop || between) && anchorIdx !== -1 && anchor <= target &&
+    (!between || (Number.isInteger(sel.next_station_seq) && sel.next_station_seq > anchor));
+
+  track.replaceChildren();
+  if (!usable) {
+    track.hidden = true;
+    empty.hidden = false;
+    const isHoldOnly = !sel;
+    empty.querySelector(".route-empty-title").textContent = isHoldOnly ? "안내 대상 차량 없음" : "차량 위치 미상";
+    document.getElementById("selection-reason-text").textContent = isHoldOnly
+      ? formatReason(record.selection_reason)
+      : "정류장 순번을 확인할 수 없어 위치를 그리지 않습니다.";
+    empty.className = record.selection_reason?.startsWith("live_") || record.selection_reason === "api_unavailable"
+      ? "route-empty is-error" : "route-empty";
+    caption.textContent = "목표 정류장까지의 이동 흐름";
+    return;
+  }
+  track.hidden = false;
+  empty.hidden = true;
+
+  // 보여 줄 정차 지점: 이전 1곳 + 현재(또는 통과한) 지점 + 이후 지점(많으면 중간 생략)
+  const ahead = stops.slice(anchorIdx + 1);
+  let shown = ahead;
+  if (ahead.length > 4) shown = [ahead[0], ahead[1], "gap", ahead[ahead.length - 1]];
+  const nodes = [];
+  if (anchorIdx > 0) nodes.push(stops[anchorIdx - 1]);
+  nodes.push(anchor);
+  if (anchor !== target) nodes.push(...shown);
+  const anchorPos = anchorIdx > 0 ? 1 : 0;
+  const step = 100 / Math.max(1, nodes.length - 1);
+  const busPos = Math.min(100, (anchorPos + (between ? 0.5 : 0)) * step);
+
+  const add = (cls, left, text) => {
+    const el = document.createElement("div");
+    el.className = cls;
+    el.style.left = `${left}%`;
+    if (text !== undefined) el.textContent = text;
+    track.appendChild(el);
+    return el;
+  };
+  add("route-line", 0).style.left = "0";
+  add("route-progress", 0).style.width = `${busPos}%`;
+
+  nodes.forEach((seq, i) => {
+    const left = i * step;
+    if (seq === "gap") {
+      add("route-node is-gap", left, "⋯").title = `${ahead.length - 3}곳 생략`;
+      return;
+    }
+    const isTarget = seq === target;
+    const isCurrent = atStop && i === anchorPos;
+    let cls = "route-node";
+    if (isTarget) cls += " is-target";
+    else if (isCurrent) cls += " is-current";
+    else if (i <= anchorPos) cls += " is-passed";
+    const node = add(cls, left);
+    node.title = `${seq}번 ${stationName(record, seq) || ""}`.trim();
+
+    // 이동 중이면 양옆 정차 지점 이름은 "이동 중" 아래에 함께 쓰므로 따로 붙이지 않는다(겹침 방지).
+    const besideBus = between && !isTarget && (i === anchorPos || i === anchorPos + 1);
+    if (besideBus) return;
+    const label = add(isTarget || isCurrent ? "route-label is-key" : "route-label", left);
+    if (isTarget) {
+      label.textContent = shortStationName(record, seq);
+    } else if (isCurrent) {
+      label.textContent = "현재 위치";
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = shortStationName(record, seq);
+      label.appendChild(sub);
+    } else {
+      label.textContent = shortStationName(record, seq);
+    }
+    label.title = node.title;
+  });
+
+  if (between) {
+    const label = add("route-label is-key", busPos, "이동 중");
+    const sub = document.createElement("span");
+    sub.className = "sub";
+    sub.textContent = `${shortStationName(record, anchor)} → ${shortStationName(record, sel.next_station_seq)}`;
+    label.appendChild(sub);
+  }
+  add("bus-marker", busPos, "버스").setAttribute("aria-label", "현재 버스 위치");
+
+  const left = countStopsLeft(sel, record.target_station_seq);
+  caption.replaceChildren();
+  caption.append("목표 정류장까지의 이동 흐름 · 예솔초까지 남은 정차 ");
+  const strong = document.createElement("strong");
+  strong.textContent = left === null ? "미상" : `${left}곳`;
+  caption.appendChild(strong);
+}
+
+function renderMethodRow(methodKey, res) {
   const verdict = document.getElementById(`verdict-${methodKey}`);
   const reason = document.getElementById(`reason-${methodKey}`);
   const scoreEl = document.getElementById(`score-${methodKey}`);
 
   if (!res || res.prediction_status !== "ready" || typeof res.predicted_full !== "boolean") {
-    card.className = "panel method-card state-abstained";
-    pill.textContent = "보류";
-    pill.className = "status-pill abstained";
     verdict.textContent = "보류";
-    verdict.className = "verdict-text abstained";
+    verdict.className = "method-verdict abstained";
     reason.textContent = formatReason(res?.abstain_reason);
   } else if (res.predicted_full) {
-    card.className = "panel method-card state-full";
-    pill.textContent = "판정 완료";
-    pill.className = "status-pill full";
     verdict.textContent = "만석 위험";
-    verdict.className = "verdict-text full";
+    verdict.className = "method-verdict full";
     reason.textContent = "목표 정류장 도착 시 만석(0석) 위험으로 판정했습니다.";
   } else {
-    card.className = "panel method-card state-safe";
-    pill.textContent = "판정 완료";
-    pill.className = "status-pill safe";
     verdict.textContent = "여유";
-    verdict.className = "verdict-text safe";
+    verdict.className = "method-verdict safe";
     reason.textContent = "목표 정류장 도착 시 잔여 좌석 여유로 판정했습니다.";
   }
-
-  if (typeof res?.score === "number" && !Number.isNaN(res.score)) {
-    scoreEl.textContent = res.score.toFixed(4);
-  } else {
-    scoreEl.textContent = "-";
-  }
+  // 과거 시간대 기준선의 score는 과거 만석률이다. 보류일 때는 표시하지 않는다(0%로 바꾸지 않음).
+  const percent = formatScorePercent(res?.score);
+  const label = methodKey === "historical_rate" ? "과거 만석률" : "위험 점수";
+  scoreEl.textContent = percent ? `${label} ${percent}` : "";
 }
 
 // =========================================================================
@@ -619,7 +775,7 @@ function renderLive(displayRecord, statusClass) {
   const badge = document.getElementById("source-kind-badge");
   const kind = displayRecord.source_kind;
   badge.textContent = kind === "live" ? "실시간" : `${SOURCE_LABELS[kind] || kind} (실시간 조회)`;
-  badge.className = kind === "live" ? "badge badge-source is-live" : "badge badge-source is-sample";
+  badge.className = kind === "live" ? "mode-pill is-live" : "mode-pill is-sample";
   document.getElementById("frame-counter").textContent =
     displayRecord.update_id ? `갱신 #${displayRecord.update_id}` : "갱신 없음";
 
@@ -630,8 +786,12 @@ function renderLive(displayRecord, statusClass) {
   const freshness = live.accepted
     ? ` · 판단 ${secondsAgo(live.accepted.as_of, nowMs)} · 위치 수신 ${secondsAgo(live.accepted.last_received_at, nowMs)}`
     : "";
+  const text = `${LIVE_POLL_MS / 1000}초마다 자동 갱신 · ${pollText}${freshness}${live.note ? ` · ${live.note}` : ""}`;
+  const update = document.getElementById("update-status");
+  update.textContent = text;
+  update.className = `update-status ${statusClass === "ok" ? "is-ok" : statusClass === "error" ? "is-error" : ""}`;
   const statusEl = document.getElementById("load-status");
-  statusEl.textContent = `실시간 조회 중 (${LIVE_POLL_MS / 1000}초 간격, ${LIVE_URL}) · ${pollText}${freshness}${live.note ? ` · ${live.note}` : ""}`;
+  statusEl.textContent = text;
   statusEl.className = `load-status ${statusClass}`;
 }
 
@@ -753,17 +913,13 @@ function handleLiveOutcome(outcome) {
 }
 
 function startLiveMode() {
-  // 실시간 모드에서는 재생 조작을 막는다.
+  // 실시간 모드에서는 재생 조작을 막고 재생 영역을 숨긴다.
   for (const id of ["btn-play", "btn-prev", "btn-next", "btn-reset", "frame-slider", "speed-select",
     "btn-jump-full", "btn-jump-abstain", "btn-jump-unselected", "btn-jump-unknown-seat", "jsonl-file-input"]) {
     document.getElementById(id).disabled = true;
   }
-  document.querySelector(".replay-panel").classList.add("is-disabled");
-  document.querySelector("label[for='jsonl-file-input']").classList.add("is-disabled");
-  const statsGrid = document.querySelector(".stats-grid");
-  if (statsGrid) statsGrid.hidden = true;
-  const summaryTitle = document.querySelector(".summary-top h2");
-  if (summaryTitle) summaryTitle.textContent = "실시간 조회 결과";
+  document.body.classList.add("is-live-mode");
+  document.getElementById("replay-panel").hidden = true;
 
   const modeLink = document.getElementById("mode-link");
   modeLink.textContent = "실측 재생으로 돌아가기";

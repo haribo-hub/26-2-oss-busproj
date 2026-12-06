@@ -540,3 +540,21 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* 실시간 모드 (index.html?mode=live) */
+.badge-source.is-live {
+  background: var(--kr-red);
+  color: #ffffff;
+}
+
+.load-status.error {
+  background: var(--kr-red-soft);
+  border-color: var(--kr-red);
+  color: var(--kr-red);
+}
+
+.replay-panel.is-disabled,
+.file-btn.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}

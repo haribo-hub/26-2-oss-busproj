@@ -97,6 +97,60 @@ Ubuntu 통합 검증에서는 같은 커밋에서 전체 테스트, 보관 모�
 
 과거 카드 태그 평가와 기존 추적기 기준 결과를 재현하는 명령은 [모델 보관 기록](models/b2/README.md#사용-방법)에 있다. 관측만(A)·0석 추정 추가(D)·감소 추세 추정 추가(E)의 비교와 한계는 [B2 평가 기록](docs/b2-model-evaluation.md)을 참고한다. [scikit-learn 원본 구조와 팀 구현](docs/b2-sklearn-oss.md)
 
+## Ubuntu에서 Apache Docker로 실행
+
+기존 발표 절차에 Docker 실행 방법을 추가한다. VMware Ubuntu 26.04에서 Docker가 설치되어 있지 않으면 Ubuntu 패키지로 준비한다. [Docker 설치 안내](https://docs.docker.com/engine/install/ubuntu/)
+
+~~~bash
+sudo apt-get update
+sudo apt-get install -y curl docker.io docker-compose-v2
+~~~
+
+11주차 자료 45~51쪽과 11월 9일 42:47에서는 Apache가 웹 폴더의 HTML을 브라우저로 제공한다. 12주차 자료 15~16쪽은 Docker 이미지·컨테이너와 `run`, `ps`, `-p`를 설명한다. 11월 16일 48:19~51:28에서는 공식 `httpd` 이미지로 호스트의 웹 폴더를 `/usr/local/apache2/htdocs`에 연결하고 포트를 매핑한다. 이번 구성은 해당 실습에 기존 웹 파일과 재생 파일, 예측 결과를 적용한다. [공식 httpd 이미지](https://hub.docker.com/_/httpd)
+
+저장소 루트에서 새 웹 전용 폴더에 공개할 파일을 복사한다. 이 폴더에는 `.env`, 모델, 원본 데이터 또는 이 파일들을 가리키는 심볼릭 링크를 넣지 않는다.
+
+~~~bash
+export BUS_WEB_DIR="$(mktemp -d)"
+export BUS_UID="$(id -u)" BUS_GID="$(id -g)"
+mkdir -p "$BUS_WEB_DIR/docs/b2-results"
+cp index.html app.js style.css "$BUS_WEB_DIR/"
+cp docs/b2-results/replay_a.jsonl "$BUS_WEB_DIR/docs/b2-results/"
+printf 'BUS_WEB_DIR=%s\n' "$BUS_WEB_DIR"
+~~~
+
+수업 방식으로 Apache만 실행한다. `-d`는 백그라운드 실행, `-p`는 Ubuntu의 로컬 포트 `8081`을 컨테이너의 `80`에 연결, `-v`는 폴더 연결, `:ro`는 읽기 전용이다. `8081`은 기존 발표용 서버 포트 `8000`과 겹치지 않게 선택했다. `--user`는 Apache에 Ubuntu 계정과 동일한 숫자 UID/GID를 준다. 기존 Python이 `latest.json`을 소유자 전용 파일로 교체하기 때문에 Apache가 같은 UID로 읽어야 한다. `PidFile`은 해당 계정이 쓸 수 있는 `/tmp`에 Apache 프로세스 번호를 기록한다.
+
+~~~bash
+docker run -d --name bus-6002-apache \
+  --user "$BUS_UID:$BUS_GID" -p 127.0.0.1:8081:80 \
+  -v "$BUS_WEB_DIR:/usr/local/apache2/htdocs:ro" \
+  httpd:2.4 httpd-foreground -c 'PidFile /tmp/httpd.pid'
+docker ps --filter name=bus-6002-apache
+curl -fsSI http://127.0.0.1:8081/
+~~~
+
+Ubuntu 브라우저에서 `http://127.0.0.1:8081/`을 열면 보관 재생 파일을 읽는다. 기존 `python -m src.run_live --output "$BUS_WEB_DIR/latest.json"`을 같은 Ubuntu 계정으로 실행하면 **실시간** 화면도 해당 파일을 읽는다. 첫 발행 전에는 `latest.json` 요청이 HTTP 404이며, 발행 뒤에는 `curl -fsSI http://127.0.0.1:8081/latest.json`으로 HTTP 200을 확인할 수 있다. 폴더 전체를 연결하므로 Python이 완성된 파일로 `latest.json`을 교체해도 Apache는 새 파일을 읽는다.
+
+Dockerfile은 11월 16일 44:58~47:09의 `FROM`, `RUN`, `CMD`를, Compose는 52:36~54:50의 복수 서비스 구성을 적용한다. 위의 단독 컨테이너가 실행 중이면 `docker rm -f bus-6002-apache`로 그 컨테이너를 제거하고 같은 포트에서 Compose를 실행한다.
+
+~~~bash
+docker compose up -d web
+docker compose ps
+~~~
+
+Python 예측기까지 실행하려면 기존 방식으로 승인된 키를 저장소의 `.env`에 준비한 뒤 아래 명령을 실행한다. `--profile live`가 Python을 포함하고, `--build`가 Dockerfile로 Python 이미지를 만든다. Python은 공유 폴더에 `latest.json`을 쓰고 Apache는 그 폴더를 읽는다. `.env`와 `data/raw`는 Python에만 별도로 연결한다.
+
+~~~bash
+mkdir -p data/raw
+docker compose --profile live up -d --build
+docker compose --profile live logs --tail=15 predictor
+curl -fsSI http://127.0.0.1:8081/latest.json
+docker compose --profile live down
+~~~
+
+Ubuntu에서 Docker 소켓 권한 오류가 나면 위 `docker` 명령을 `sudo --preserve-env=BUS_WEB_DIR,BUS_UID,BUS_GID docker`로 실행한다. 새 터미널에서는 먼저 같은 `BUS_WEB_DIR`과 사용자 ID를 설정한다.
+
 ## 실제 API 조회
 
 저장소 루트에 `.env`를 만들고 본인의 키를 입력한다. 환경변수 `GBIS_SERVICE_KEY`가 있으면 그 값을 먼저 사용한다. 키는 채팅이나 Git에 넣지 않는다. 아래 조회 명령은 저장소 루트에서 실행한다.

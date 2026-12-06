@@ -494,4 +494,261 @@ document.getElementById("btn-toggle-json").addEventListener("click", (e) => {
   e.target.textContent = isHidden ? "현재 프레임 JSON 닫기" : "현재 프레임 JSON 보기";
 });
 
-tryAutoLoadReplay();
+// =========================================================================
+// 9. 실시간 모드 (index.html?mode=live)
+//    백엔드(src/run_live.py)가 공개 폴더에 원자적으로 교체하는 latest.json 한 건을
+//    같은 상대 경로로 주기 조회한다. 서버 종류와 무관하게 ./latest.json만 사용한다.
+//    아래 live_* 사유 코드는 화면 전용이며 A·B 인터페이스로 내보내지 않는다.
+// =========================================================================
+const LIVE_URL = "./latest.json";
+const LIVE_POLL_MS = 5000;
+const LIVE_FETCH_TIMEOUT_MS = 4500;
+const LIVE_MAX_AGE_SECONDS = 120;
+const LIVE_CLOCK_TOLERANCE_SECONDS = 5;
+const KNOWN_SOURCE_KINDS = ["live", "observed_replay", "synthetic"];
+
+Object.assign(REASON_LABELS, {
+  live_waiting: "실시간 결과 파일(latest.json)이 아직 없습니다. 백엔드의 첫 발행을 기다리는 중입니다.",
+  live_fetch_failed: "실시간 결과 파일(latest.json)을 불러오지 못해 이전 차량 정보와 판정을 지웠습니다.",
+  live_invalid_response: "실시간 결과 형식이 올바르지 않아 이전 차량 정보와 판정을 지웠습니다."
+});
+
+const live = {
+  timerId: null,
+  inFlight: false,
+  streamId: null,
+  updateId: null,
+  accepted: null,      // 마지막으로 수용한 정상 GuidanceResult
+  everReceived: false,
+  lastPollAt: null,
+  lastPollOk: null,
+  note: ""
+};
+
+function isLiveMode() {
+  return new URLSearchParams(window.location.search).get("mode") === "live";
+}
+
+// 마이크로초 등 3자리를 넘는 소수 초도 모든 브라우저에서 읽히도록 줄인다.
+function parseIsoTime(value) {
+  if (typeof value !== "string" || !value) return null;
+  const normalized = value.replace(/(\.\d{3})\d+/, "$1");
+  if (!/([+-]\d{2}:\d{2}|Z)$/.test(normalized)) return null;  // 시간대 없는 값은 받지 않는다
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function validateGuidanceResult(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "JSON 객체 한 건이 아닙니다";
+  if (typeof obj.stream_id !== "string" || !obj.stream_id) return "stream_id 누락";
+  if (!Number.isInteger(obj.update_id) || obj.update_id < 1) return "update_id가 1 이상의 정수가 아닙니다";
+  if (!KNOWN_SOURCE_KINDS.includes(obj.source_kind)) return "source_kind 값이 올바르지 않습니다";
+  if (parseIsoTime(obj.as_of) === null) return "as_of 시각 형식 오류";
+  if (obj.last_received_at !== null && parseIsoTime(obj.last_received_at) === null) {
+    return "last_received_at 시각 형식 오류";
+  }
+  if (obj.selected !== null && (typeof obj.selected !== "object" || Array.isArray(obj.selected))) {
+    return "selected 형식 오류";
+  }
+  if (obj.selected && (typeof obj.selected.vehicle_id !== "string" || !obj.selected.vehicle_id)) {
+    return "selected.vehicle_id 누락";
+  }
+  if (obj.selection_reason !== null && typeof obj.selection_reason !== "string") return "selection_reason 형식 오류";
+  if (!obj.results || typeof obj.results !== "object") return "results 누락";
+  for (const method of METHODS) {
+    const res = obj.results[method];
+    if (!res || typeof res !== "object") return `results.${method} 누락`;
+    if (res.prediction_status === "ready") {
+      if (typeof res.predicted_full !== "boolean") return `results.${method} 판정값 오류`;
+      if (!obj.selected) return "차량 미선택인데 판정 완료 결과가 있습니다";
+    } else if (res.prediction_status === "abstained") {
+      if (res.predicted_full !== null || res.score !== null) return `results.${method} 보류 값 오류`;
+    } else {
+      return `results.${method}.prediction_status 오류`;
+    }
+  }
+  return null;
+}
+
+// 판정 시각·원본 수신 시각 기준 120초 만료. 만료 사유 문자열 또는 null.
+function liveExpiry(record, nowMs) {
+  const checks = [["판단 시각(as_of)", record.as_of], ["위치 수신 시각(last_received_at)", record.last_received_at]];
+  for (const [label, value] of checks) {
+    if (value === null || value === undefined) continue;
+    const age = (nowMs - parseIsoTime(value)) / 1000;
+    if (age > LIVE_MAX_AGE_SECONDS) return `${label}이 ${Math.round(age)}초 전입니다`;
+    if (age < -LIVE_CLOCK_TOLERANCE_SECONDS) return `${label}이 현재 시각보다 ${Math.round(-age)}초 앞섭니다(시계 확인)`;
+  }
+  return null;
+}
+
+// 이전 차량·판정을 남기지 않는 화면 전용 보류 레코드
+function liveHoldRecord(base, reason) {
+  const results = {};
+  for (const method of METHODS) {
+    results[method] = { prediction_status: "abstained", predicted_full: null, abstain_reason: reason, score: null };
+  }
+  return {
+    stream_id: base?.stream_id ?? null,
+    update_id: base?.update_id ?? null,
+    source_kind: base?.source_kind ?? "live",
+    as_of: base?.as_of ?? null,
+    last_received_at: base?.last_received_at ?? null,
+    selected: null,
+    selection_reason: reason,
+    results
+  };
+}
+
+function secondsAgo(value, nowMs) {
+  const ms = parseIsoTime(value);
+  return ms === null ? "-" : `${Math.max(0, Math.round((nowMs - ms) / 1000))}초 전`;
+}
+
+function renderLive(displayRecord, statusClass) {
+  state.records = [displayRecord];
+  state.isLoadedFile = true;
+  renderFrame(0);
+
+  const badge = document.getElementById("source-kind-badge");
+  const kind = displayRecord.source_kind;
+  badge.textContent = kind === "live" ? "실시간" : `${SOURCE_LABELS[kind] || kind} (실시간 조회)`;
+  badge.className = kind === "live" ? "badge badge-source is-live" : "badge badge-source is-sample";
+  document.getElementById("frame-counter").textContent =
+    displayRecord.update_id ? `갱신 #${displayRecord.update_id}` : "갱신 없음";
+
+  const nowMs = Date.now();
+  const pollText = live.lastPollAt
+    ? `마지막 조회 ${new Date(live.lastPollAt).toLocaleTimeString("ko-KR", { hour12: false })} ${live.lastPollOk ? "성공" : "실패"}`
+    : "조회 전";
+  const freshness = live.accepted
+    ? ` · 판단 ${secondsAgo(live.accepted.as_of, nowMs)} · 위치 수신 ${secondsAgo(live.accepted.last_received_at, nowMs)}`
+    : "";
+  const statusEl = document.getElementById("load-status");
+  statusEl.textContent = `실시간 조회 중 (${LIVE_POLL_MS / 1000}초 간격, ${LIVE_URL}) · ${pollText}${freshness}${live.note ? ` · ${live.note}` : ""}`;
+  statusEl.className = `load-status ${statusClass}`;
+}
+
+function showLiveHold(reason, note) {
+  live.note = note;
+  renderLive(liveHoldRecord(live.accepted, reason), reason === "live_waiting" ? "" : "error");
+}
+
+async function fetchLatest() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), LIVE_FETCH_TIMEOUT_MS);
+  try {
+    const sep = LIVE_URL.includes("?") ? "&" : "?";
+    const response = await fetch(`${LIVE_URL}${sep}_=${Date.now()}`, {
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache" },
+      signal: controller.signal
+    });
+    if (!response.ok) return { kind: "http", status: response.status };
+    const text = await response.text();
+    try {
+      return { kind: "ok", data: JSON.parse(text) };
+    } catch (_) {
+      return { kind: "invalid", detail: "JSON 해석 실패" };
+    }
+  } catch (_) {
+    return { kind: "network" };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function pollLive() {
+  if (live.inFlight) return;  // 이전 요청이 끝나기 전에는 새 요청을 보내지 않는다
+  live.inFlight = true;
+  const startedAt = Date.now();
+  try {
+    const outcome = await fetchLatest();
+    live.lastPollAt = Date.now();
+    live.lastPollOk = outcome.kind === "ok";
+    handleLiveOutcome(outcome);
+  } finally {
+    live.inFlight = false;
+    const delay = Math.max(0, LIVE_POLL_MS - (Date.now() - startedAt));
+    live.timerId = setTimeout(pollLive, delay);
+  }
+}
+
+function handleLiveOutcome(outcome) {
+  if (outcome.kind === "http") {
+    if (outcome.status === 404 && !live.everReceived) {
+      showLiveHold("live_waiting", "첫 결과 대기 (404)");
+    } else {
+      showLiveHold("live_fetch_failed", `HTTP ${outcome.status}`);
+    }
+    return;
+  }
+  if (outcome.kind === "network") {
+    showLiveHold("live_fetch_failed", "네트워크 오류 또는 응답 시간 초과");
+    return;
+  }
+  if (outcome.kind === "invalid") {
+    showLiveHold("live_invalid_response", outcome.detail);
+    return;
+  }
+
+  const problem = validateGuidanceResult(outcome.data);
+  if (problem) {
+    showLiveHold("live_invalid_response", problem);
+    return;
+  }
+
+  const incoming = outcome.data;
+  live.everReceived = true;
+  let note = "";
+  if (incoming.stream_id !== live.streamId) {
+    if (live.streamId !== null) note = "새 실행 스트림으로 전환";
+    live.streamId = incoming.stream_id;
+    live.updateId = incoming.update_id;
+    live.accepted = incoming;
+  } else if (incoming.update_id > live.updateId) {
+    live.updateId = incoming.update_id;
+    live.accepted = incoming;
+  } else if (incoming.update_id < live.updateId) {
+    note = `이전 갱신 #${incoming.update_id} 무시`;
+  }
+  // 같은 update_id는 내용을 바꾸지 않는다. 보류 화면이었다면 아래에서 그 내용으로 복구한다.
+
+  const expired = liveExpiry(live.accepted, Date.now());
+  if (expired) {
+    const keepReason = !live.accepted.selected && live.accepted.selection_reason;
+    showLiveHold(keepReason || "stale_observation", `만료: ${expired}`);
+    return;
+  }
+
+  // 정상 응답이면 같은 내용이어도 다시 그린다. 보류 상태에서 복구하고 경과 시간을 갱신한다.
+  live.note = note;
+  renderLive(live.accepted, "ok");
+}
+
+function startLiveMode() {
+  // 실시간 모드에서는 재생 조작을 막는다.
+  for (const id of ["btn-play", "btn-prev", "btn-next", "btn-reset", "frame-slider", "speed-select",
+    "btn-jump-full", "btn-jump-abstain", "btn-jump-unselected", "btn-jump-unknown-seat", "jsonl-file-input"]) {
+    document.getElementById(id).disabled = true;
+  }
+  document.querySelector(".replay-panel").classList.add("is-disabled");
+  document.querySelector("label[for='jsonl-file-input']").classList.add("is-disabled");
+  const statsGrid = document.querySelector(".stats-grid");
+  if (statsGrid) statsGrid.hidden = true;
+  const summaryTitle = document.querySelector(".summary-top h2");
+  if (summaryTitle) summaryTitle.textContent = "실시간 조회 결과";
+
+  const modeLink = document.getElementById("mode-link");
+  modeLink.textContent = "실측 재생으로 돌아가기";
+  modeLink.href = window.location.pathname;
+
+  showLiveHold("live_waiting", "첫 조회 중");
+  pollLive();
+}
+
+if (isLiveMode()) {
+  startLiveMode();
+} else {
+  tryAutoLoadReplay();
+}

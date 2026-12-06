@@ -517,6 +517,7 @@ const live = {
   timerId: null,
   inFlight: false,
   streamId: null,
+  retiredStreamIds: new Set(),
   updateId: null,
   accepted: null,      // 마지막으로 수용한 정상 GuidanceResult
   everReceived: false,
@@ -702,10 +703,20 @@ function handleLiveOutcome(outcome) {
   live.everReceived = true;
   let note = "";
   if (incoming.stream_id !== live.streamId) {
-    if (live.streamId !== null) note = "새 실행 스트림으로 전환";
-    live.streamId = incoming.stream_id;
-    live.updateId = incoming.update_id;
-    live.accepted = incoming;
+    const incomingTime = parseIsoTime(incoming.as_of);
+    const acceptedTime = parseIsoTime(live.accepted?.as_of);
+    if (live.retiredStreamIds.has(incoming.stream_id) ||
+        (acceptedTime !== null && incomingTime <= acceptedTime)) {
+      note = "이전 실행 스트림 무시";
+    } else {
+      if (live.streamId !== null) {
+        live.retiredStreamIds.add(live.streamId);
+        note = "새 실행 스트림으로 전환";
+      }
+      live.streamId = incoming.stream_id;
+      live.updateId = incoming.update_id;
+      live.accepted = incoming;
+    }
   } else if (incoming.update_id > live.updateId) {
     live.updateId = incoming.update_id;
     live.accepted = incoming;

@@ -20,7 +20,8 @@ from .predict import guidance
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = REPO_ROOT / "models" / "b2" / "seat_model.joblib"
+# 최종 모델: B6 조건 2(개선 입력 + 직접 관측 정답). 조건 이름은 모델 파일의 selected_condition을 쓴다.
+MODEL_PATH = REPO_ROOT / "models" / "b6" / "a12_conditions.joblib"
 INTERVAL_SECONDS = 60
 
 
@@ -69,8 +70,12 @@ def location_update(tracker, record, at):
             # 결과 없음(코드 4)은 추적기가 처리하는 정상 빈 목록이다.
             read_response(record, "busLocationList")
         except (KeyError, TypeError, ValueError):
-            # 기존에 위치 충돌이 있어도 이번 API 실패는 즉시 화면에 알린다.
-            update["hold_reason"] = "location_unavailable"
+            update["location_api_status"] = "last_poll_failed"
+            # 직전 성공 위치로 판정할 차량이 남아 있으면 판정을 유지하고 실패 사실만 함께 알린다.
+            # 판정할 차량이 없으면(위치 충돌·만료 포함) 이번 API 실패를 화면에 알린다.
+            if update.get("selected_vehicle") is None or update.get("hold_reason") == "stale_position":
+                update["hold_reason"] = "location_unavailable"
+                update["location_api_status"] = "unavailable"
     last_received = tracker.location_received
     update["last_received_at"] = last_received.isoformat() if last_received else None
     return update
@@ -79,10 +84,11 @@ def location_update(tracker, record, at):
 def run(output, artifact, key, context, limit):
     tracker = None
     stream_id = uuid4().hex
+    condition = artifact["selected_condition"]
     for update_id in count(1):
         started = time.monotonic()
         if tracker is None:
-            tracker = fetch_stations(key, context, artifact["support"]["a"])
+            tracker = fetch_stations(key, context, artifact["support"][condition])
         if tracker is None:
             update = {"prediction_time": datetime.now(KST).isoformat(),
                       "hold_reason": "location_unavailable", "last_received_at": None}
@@ -94,12 +100,12 @@ def run(output, artifact, key, context, limit):
             if "error" in record:
                 print(f"위치 조회 기록 ({record['error']['reason']})", file=sys.stderr)
 
-        result = guidance(artifact, update, condition="a", source_kind="live",
+        result = guidance(artifact, update, condition=condition, source_kind="live",
                           stream_id=stream_id, update_id=update_id)
         save_latest(output, result)
         model = result["results"]["logistic_regression"]
         status = model["abstain_reason"] or model["prediction_status"]
-        print(f"갱신 {update_id} · {result['as_of']} · 모델 A {status}", flush=True)
+        print(f"갱신 {update_id} · {result['as_of']} · 모델 {condition} {status}", flush=True)
         if update_id == limit:
             return
         time.sleep(max(0, INTERVAL_SECONDS - (time.monotonic() - started)))

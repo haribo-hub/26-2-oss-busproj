@@ -3,5 +3,5 @@
 !src/
 !src/*.py
 !models/
-!models/b2/
-!models/b2/seat_model.joblib
+!models/b6/
+!models/b6/a12_conditions.joblib

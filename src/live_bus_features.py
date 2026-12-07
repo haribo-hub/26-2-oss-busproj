@@ -98,11 +98,32 @@ class Position:
 
 
 @dataclass
+class SeatObservation:
+    """정차 지점(앵커) 하나에서 마지막으로 받은 유효 좌석.
+
+    observed_at은 이 좌석 값을 처음 받은 시각, confirmed_at은 같은 값을 마지막으로 다시 받은 시각이다.
+    12월 3~4일 기록에서 같은 순번·상태가 이어지는 동안 좌석은 바뀌지 않았고, 교차로 통과(0)는
+    항상 같은 순번의 도착·출발 뒤에 나왔다. 그래서 통과 중 좌석은 직전 정차 지점의 출발 뒤 좌석으로 본다.
+    """
+    observed_at: datetime
+    seats: int
+    confirmed_at: datetime
+    sequence: int
+    state: int
+
+
+def seat_anchor(sequence, service_stops):
+    """현재 순번 이하의 가장 가까운 실제 정차 지점. 예솔초(13번) 이후는 접근 구간이 아니다."""
+    return max((stop for stop in service_stops if stop <= sequence and stop < TARGET_SEQ), default=None)
+
+
+@dataclass
 class Trip:
     started_at: datetime
     last_seen: datetime
     position: Position
     stop_seats: dict = field(default_factory=dict)
+    anchor_seats: dict = field(default_factory=dict)
     closed: bool = False
     uncertain: bool = False
 
@@ -121,6 +142,15 @@ class Trip:
             last = self.stop_seats.get(position.sequence)
             if position.seats is not None and (last is None or last[1:] != value):
                 self.stop_seats[position.sequence] = (at, *value)
+        anchor = seat_anchor(position.sequence, service_stops)
+        if anchor is not None and position.seats is not None:
+            entry = self.anchor_seats.get(anchor)
+            if entry is not None and entry.seats == position.seats:
+                entry.confirmed_at = at
+                entry.sequence, entry.state = position.sequence, position.state
+            else:
+                self.anchor_seats[anchor] = SeatObservation(
+                    at, position.seats, at, position.sequence, position.state)
 
 
 @dataclass(frozen=True)
@@ -165,6 +195,7 @@ class LiveBusTracker:
         self.missing_leaders = {}
         self.as_of = None
         self.location_received = None
+        self.location_failed_at = None
         self.location_status = "location_unavailable"
         self.location_snapshot = None
         self.arrival_server_time = None
@@ -204,7 +235,10 @@ class LiveBusTracker:
         try:
             query_time, items = self._read_payload(record, "busLocationList")
         except (KeyError, TypeError, ValueError):
-            if self.location_status != "position_conflict":
+            # 한 번의 수신 실패는 좌석 미관측과 다르다. 마지막 성공 응답이 유효 시간 안이면
+            # 그 위치를 계속 쓰고, 유효 시간이 지나면 current()가 수신 실패로 보류한다.
+            self.location_failed_at = at
+            if self.location_status != "position_conflict" and self.location_received is None:
                 self.location_status = "location_unavailable"
             return
         if self.location_snapshot is not None:
@@ -242,10 +276,15 @@ class LiveBusTracker:
                         seat = trip.stop_seats.get(position.sequence) if trip else None
                         if seat is not None and seat[0] == latest_received:
                             del trip.stop_seats[position.sequence]
+                        anchor = seat_anchor(position.sequence, self.service_stops)
+                        entry = trip.anchor_seats.get(anchor) if trip else None
+                        if entry is not None and entry.confirmed_at == latest_received:
+                            del trip.anchor_seats[anchor]
                 return
             self.location_snapshot = (query_time, at, positions)
 
         self.location_received = at
+        self.location_failed_at = None
         self.location_status = "position_conflict" if conflicts else None
         if self.candidates:
             best = max(trip.progress for trip in self.candidates.values())
@@ -352,25 +391,32 @@ class LiveBusTracker:
         at = at.astimezone(KST)
         if self.as_of is not None and at < self.as_of:
             raise ValueError("이전 판단 시점은 시간순 재생으로 조회하세요.")
-        result = {"prediction_time": at.isoformat(), "selected_vehicle": None,
-                  "features": None, "training_rows": None, "hold_reason": self.location_status}
         stale_position = self.location_received is not None and at - self.location_received > self.max_age
-        if self.location_status == "position_conflict":
+        status = self.location_status
+        if status is None and stale_position and self.location_failed_at is not None:
+            # 마지막 성공 위치가 만료됐고 그 뒤 조회가 실패했다면 원인은 수신 실패다.
+            status = "location_unavailable"
+        result = {"prediction_time": at.isoformat(), "selected_vehicle": None,
+                  "features": None, "training_rows": None, "hold_reason": status,
+                  "location_api_status": (
+                      "unavailable" if status == "location_unavailable"
+                      else "last_poll_failed" if self.location_failed_at is not None else "ok")}
+        if status == "position_conflict":
             return result
         if not self.candidates:
-            result["hold_reason"] = self.location_status or (
+            result["hold_reason"] = status or (
                 "stale_position" if stale_position else "no_approaching_vehicle"
             )
             return result
         if any(at - seen <= self.max_age for seen in self.missing_leaders.values()):
-            result["hold_reason"] = self.location_status or "ambiguous_next_vehicle"
+            result["hold_reason"] = status or "ambiguous_next_vehicle"
             return result
 
         # 순번이 같으면 확인된 출발 상태를 우선한다. 남은 동률은 ETA로 비교한다.
         best = max(trip.progress for trip in self.candidates.values())
         if best[0] == TARGET_SEQ:
             # 13번 교차로 통과만으로는 도착이나 통과를 확정할 수 없다.
-            result["hold_reason"] = self.location_status or (
+            result["hold_reason"] = status or (
                 "stale_position" if stale_position else "ambiguous_next_vehicle"
             )
             return result
@@ -380,7 +426,7 @@ class LiveBusTracker:
             shortest = min(etas.values())
             leaders = [v for v in leaders if etas[v] == shortest]
         if len(leaders) != 1:
-            result["hold_reason"] = self.location_status or (
+            result["hold_reason"] = status or (
                 "stale_position" if stale_position else "ambiguous_next_vehicle"
             )
             return result
@@ -395,52 +441,68 @@ class LiveBusTracker:
             "station_id": str(self.station_ids[position.sequence]),
             "state_cd": position.state,
             "remaining_seats": position.seats,
+            "effective_seats": features["current_seats"],
+            "seat_source": features["seat_source"],
             "received_at": trip.last_seen.isoformat(),
-            "eta_seconds": None if stale_position or self.location_status else etas[vehicle],
+            "eta_seconds": None if stale_position or status else etas[vehicle],
         }
         result["features"] = features
         if self.training_support is not None:
             key = (features["prediction_station_seq"], features["time_bucket"], features["weekday"])
             result["training_rows"] = self.training_support.get(key, 0)
         result["hold_reason"] = (
-            self.location_status or ("stale_position" if stale_position else None) or reason
+            status or ("stale_position" if stale_position else None) or reason
         )
         return result
 
     def _features(self, trip, at):
         position = trip.position
-        seq = max(stop for stop in self.service_stops if stop <= position.sequence)
-        stop_observation = trip.stop_seats.get(seq)
-        current = None
-        # 통과 응답은 새 정차 관측을 만들지 않는다. 같은 앵커의 유효 좌석과
-        # 일치할 때만 기존 시각을 유지한 채 모델 특징으로 사용한다.
-        if stop_observation is not None and stop_observation[1] == position.seats:
-            current = stop_observation
-        previous_seq = max((stop for stop in trip.stop_seats if stop < seq), default=None)
-        previous = trip.stop_seats.get(previous_seq)
+        seq = seat_anchor(position.sequence, self.service_stops)
+        anchors = trip.anchor_seats
+        entry = anchors.get(seq)
+        previous_seq = max((stop for stop in anchors if stop < seq), default=None)
+        previous = anchors.get(previous_seq)
+        current, source, seat_seq = None, None, None
+        if position.seats is not None:
+            # observe()가 이번 응답의 유효 좌석으로 이 앵커를 방금 갱신했다.
+            current, seat_seq = entry, seq
+            source = ("api_stop" if position.sequence == seq and position.state in (1, 2)
+                      else "api_moving")
+        elif entry is not None:
+            # 위치 응답이 유효하고 같은 운행이면 새 유효 좌석이 올 때까지 최근 좌석을 유지한다(PR #45 A 의견).
+            # 그 사이 승차는 관측하지 못했으므로 출처를 따로 남긴다.
+            current, seat_seq = entry, seq
+            source = "carried_zero" if entry.seats == 0 else "carried_same_stop"
+        elif previous is not None:
+            # 다음 정류장으로 넘어간 뒤에도 같은 운행의 최근 좌석을 유지한다.
+            current, seat_seq = previous, previous_seq
+            source = "carried_zero" if previous.seats == 0 else "carried_previous_stop"
         latest = current or previous
-        age = (at - latest[0]).total_seconds() if latest else None
+        age = (at - latest.observed_at).total_seconds() if latest else None
         bucket = f"{at.hour:02d}:{at.minute // 30 * 30:02d}"
         features = {
             "prediction_station_seq": seq,
-            "current_seats": current[1] if current else None,
-            "previous_seats": previous[1] if previous else None,
-            "seat_delta": current[1] - previous[1] if current and previous else None,
+            "current_seats": current.seats if current else None,
+            "previous_seats": previous.seats if previous else None,
+            "seat_delta": current.seats - previous.seats if current and previous else None,
             "stops_left": sum(stop > seq for stop in self.service_stops),
             "time_bucket": bucket,
             "weekday": at.weekday(),
             "seat_observation_age_seconds": age,
-            "feature_observed_at": current[0].isoformat() if current else None,
+            "feature_observed_at": current.observed_at.isoformat() if current else None,
+            "seat_confirmed_at": current.confirmed_at.isoformat() if current else None,
+            "seat_source": source,
             "previous_station_seq": previous_seq,
-            "previous_observed_at": previous[0].isoformat() if previous else None,
+            "previous_observed_at": previous.observed_at.isoformat() if previous else None,
+            # 좌석을 받은 정차 지점부터 예측 정차 지점까지 지난 정류장 수. A12 학습 자료의 v2_stop_gap과 같다.
+            "stop_gap": (sum(seat_seq < stop <= seq for stop in self.service_stops)
+                         if seat_seq is not None else None),
         }
         if trip.uncertain:
             reason = "trip_uncertain"
-        elif position.seats is None:
-            reason = "unknown_current_seats"
         elif current is None:
-            reason = "unattributed_moving_seats"
-        elif age > self.max_age.total_seconds():
+            reason = "unknown_current_seats"
+        elif source.startswith("api_") and at - current.confirmed_at > self.max_age:
             reason = "stale_seats"
         elif self.training_support is None:
             reason = "training_support_unconfigured"
@@ -449,7 +511,6 @@ class LiveBusTracker:
         else:
             reason = None
         return features, reason
-
 
 def model_input(result):
     """B의 STEP 4 pandas 예제와 같은 열 순서의 숫자 딕셔너리."""

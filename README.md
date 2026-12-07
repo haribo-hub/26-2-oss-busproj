@@ -171,6 +171,12 @@ python -m src.run_live --output "$BUS_WEB_DIR/latest.json"
 
 </details>
 
+## 6002번 과거 데이터 복원
+
+과거 입력 복원, 검증 결과, B 담당자용 CSV 스키마와 Ubuntu 재현 명령은 [과거 데이터 복원 인계](docs/history-recovery.md)를 참고하세요.
+
+[A12 후속 복원 결과](docs/history-recovery-v2.md)와 [B 최종 인계 명세](docs/history-recovery-handoff.md)에서 검증 근거, 비교 조건, CSV 내보내기 명령을 확인할 수 있습니다.
+
 ## 주요 오픈소스
 
 ### pandas

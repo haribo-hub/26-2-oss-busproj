@@ -1,19 +1,25 @@
 // =========================================================================
 // 1. 서비스 기준서 코드 매핑 (보류 사유, 위치 유형, 출처 구분)
 // =========================================================================
+// 이용자 화면에는 아래 한국어 문구만 보인다. 내부 코드는 접힌 상세 분석과 JSON 보기에만 남긴다.
 const REASON_LABELS = {
-  no_approaching_vehicle: "접근 중인 안내 대상 차량이 없습니다.",
-  ambiguous_next_vehicle: "다음 도착 차량을 하나로 특정할 수 없습니다.",
-  trip_unconfirmed: "동일 운행 여부가 확인되지 않았습니다.",
-  api_unavailable: "버스 정보 API 응답을 받지 못했습니다.",
-  stale_observation: "마지막 관측 시각이 오래되어 예측을 보류했습니다.",
-  unknown_current_seats: "현재 잔여 좌석 정보가 미상이라 예측을 보류했습니다.",
-  outside_training_support: "학습 데이터 범위를 벗어난 조건이라 예측을 보류했습니다.",
-  insufficient_history: "과거 시간대 이력이 부족하여 예측을 보류했습니다.",
-  model_not_trained: "예측 모델이 아직 학습되지 않았습니다.",
-  position_unknown: "차량 위치가 확인되지 않아 예측을 보류했습니다.",
-  model_uncertain: "모델 예측의 불확실성이 커서 예측을 보류했습니다."
+  no_approaching_vehicle: "현재 접근 중인 버스가 없습니다.",
+  ambiguous_next_vehicle: "다음 도착 차량을 확인하고 있습니다.",
+  trip_unconfirmed: "버스 운행 정보를 확인하고 있습니다.",
+  api_unavailable: "버스 정보를 불러오지 못했습니다.",
+  stale_observation: "최신 버스 정보를 확인할 수 없습니다.",
+  unknown_current_seats: "만석 예측에 필요한 좌석 정보가 부족합니다.",
+  // 현재 응답만으로는 시간대와 위치 중 어느 쪽이 범위 밖인지 구분할 수 없다.
+  outside_training_support: "현재 시간대 또는 버스 위치에서는 만석 예측을 지원하지 않습니다.",
+  insufficient_history: "이 시간대의 과거 운행 기록이 부족합니다.",
+  model_not_trained: "예측 모델을 준비하고 있습니다.",
+  position_unknown: "현재 버스 위치에서는 만석 예측이 어렵습니다.",
+  model_uncertain: "예측 결과가 불확실하여 안내를 보류합니다."
 };
+const REASON_FALLBACK = "지금은 만석 예측을 안내할 수 없습니다.";
+
+// API 좌석은 확인됐지만 모델 입력을 만들지 못한 경우를 좌석 누락과 구분한다.
+const SEATS_KNOWN_INPUT_MISSING = "현재 좌석은 확인했지만, 만석 예측에 필요한 관측 정보가 아직 부족합니다.";
 
 const POSITION_LABELS = {
   at_stop: "정류장 정차 중 (at_stop)",
@@ -22,7 +28,7 @@ const POSITION_LABELS = {
 };
 
 const SOURCE_LABELS = {
-  observed_replay: "실측 재생",
+  observed_replay: "시뮬레이션",
   synthetic: "가상 테스트",
   live: "실시간",
   realtime: "실시간"
@@ -135,10 +141,19 @@ const state = {
 // =========================================================================
 // 4. 유틸리티 함수
 // =========================================================================
-function formatReason(code) {
-  if (!code) return "상세 사유 코드 없음";
-  const desc = REASON_LABELS[code];
-  return desc ? `${desc} (${code})` : `보류 사유: ${code}`;
+function hasSeatCount(sel) {
+  return Number.isInteger(sel?.remaining_seats) && sel.remaining_seats >= 0;
+}
+
+// 이용자용 문구. 내부 코드는 붙이지 않는다.
+function formatReason(code, record) {
+  if (code === "unknown_current_seats" && hasSeatCount(record?.selected)) return SEATS_KNOWN_INPUT_MISSING;
+  return REASON_LABELS[code] || REASON_FALLBACK;
+}
+
+// 상세 분석용 문구. 시험·진단을 위해 내부 코드를 함께 보여 준다.
+function formatReasonDetail(code, record) {
+  return code ? `${formatReason(code, record)} (${code})` : formatReason(code, record);
 }
 
 function formatTimeText(val) {
@@ -273,15 +288,17 @@ function renderFrame(index) {
   update.textContent = `${sourceLabel} · ${state.currentIndex + 1} / ${state.records.length}번째 기록`;
   update.className = "update-status";
 
-  document.getElementById("last-received-time").textContent = formatTimeText(record.last_received_at);
+  // 시뮬레이션에서는 그 기록이 수집된 당시의 시각이다. 실시간 모드는 renderLive에서 덮어쓴다.
+  document.getElementById("last-time-label").textContent = "관측 시각";
+  document.getElementById("last-received-time").textContent = formatClock(record.last_received_at);
   document.getElementById("as-of-time").textContent = formatTimeText(record.as_of);
 
   renderSeatCard(record);
-  renderRiskCard(record.results?.logistic_regression || null);
+  renderRiskCard(record.results?.logistic_regression || null, record);
   renderRoute(record);
 
   for (const method of METHODS) {
-    renderMethodRow(method, record.results?.[method] || null);
+    renderMethodRow(method, record.results?.[method] || null, record);
   }
 
   const sel = record.selected;
@@ -313,11 +330,11 @@ function renderSeatCard(record) {
   if (sel.remaining_seats === null || sel.remaining_seats === undefined) {
     card.className = "summary-card seat-card is-unknown";
     value.textContent = "좌석 미상";
-    note.textContent = "좌석 값이 수신되지 않았습니다 (0석과 다름)";
+    note.textContent = "좌석 정보가 수신되지 않았습니다 (0석과 다름)";
   } else if (sel.remaining_seats === 0) {
     card.className = "summary-card seat-card is-zero";
     value.textContent = "0석";
-    note.textContent = "현재 차량 관측 정보 · 지금 빈 좌석 없음";
+    note.textContent = "현재 만석 · 지금 빈 좌석이 없습니다";
   } else {
     card.className = "summary-card seat-card";
     value.textContent = `${sel.remaining_seats}석`;
@@ -326,7 +343,7 @@ function renderSeatCard(record) {
   meta.textContent = `차량 ${sel.vehicle_id || "식별 불가"} · ${formatClock(sel.received_at)} 수신`;
 }
 
-function renderRiskCard(res) {
+function renderRiskCard(res, record) {
   const card = document.getElementById("risk-card");
   const verdict = document.getElementById("risk-verdict");
   const score = document.getElementById("risk-score");
@@ -337,7 +354,7 @@ function renderRiskCard(res) {
     card.className = "summary-card risk-card is-hold";
     verdict.textContent = "판단 보류";
     score.textContent = "위험 점수 —";
-    note.textContent = formatReason(res?.abstain_reason);
+    note.textContent = formatReason(res?.abstain_reason, record);
   } else if (res.predicted_full) {
     card.className = "summary-card risk-card is-full";
     verdict.textContent = "만석 위험";
@@ -375,8 +392,8 @@ function renderRoute(record) {
     const isHoldOnly = !sel;
     empty.querySelector(".route-empty-title").textContent = isHoldOnly ? "안내 대상 차량 없음" : "차량 위치 미상";
     document.getElementById("selection-reason-text").textContent = isHoldOnly
-      ? formatReason(record.selection_reason)
-      : "정류장 순번을 확인할 수 없어 위치를 그리지 않습니다.";
+      ? formatReason(record.selection_reason, record)
+      : "정류장 기준 버스 위치를 확인하고 있습니다.";
     empty.className = record.selection_reason?.startsWith("live_") || record.selection_reason === "api_unavailable"
       ? "route-empty is-error" : "route-empty";
     caption.textContent = "목표 정류장까지의 이동 흐름";
@@ -458,7 +475,7 @@ function renderRoute(record) {
   caption.appendChild(strong);
 }
 
-function renderMethodRow(methodKey, res) {
+function renderMethodRow(methodKey, res, record) {
   const verdict = document.getElementById(`verdict-${methodKey}`);
   const reason = document.getElementById(`reason-${methodKey}`);
   const scoreEl = document.getElementById(`score-${methodKey}`);
@@ -466,7 +483,7 @@ function renderMethodRow(methodKey, res) {
   if (!res || res.prediction_status !== "ready" || typeof res.predicted_full !== "boolean") {
     verdict.textContent = "보류";
     verdict.className = "method-verdict abstained";
-    reason.textContent = formatReason(res?.abstain_reason);
+    reason.textContent = formatReasonDetail(res?.abstain_reason, record);
   } else if (res.predicted_full) {
     verdict.textContent = "만석 위험";
     verdict.className = "method-verdict full";
@@ -552,7 +569,7 @@ async function tryAutoLoadReplay() {
       if (parsed.length > 0) {
         loadRecords(
           parsed,
-          `실측 재생 파일 자동 로드 완료 (${path} · 총 ${parsed.length}건)`,
+          `실제 운행 데이터 자동 로드 완료 (${path} · 총 ${parsed.length}건)`,
           true
         );
         return;
@@ -564,7 +581,7 @@ async function tryAutoLoadReplay() {
 
   loadRecords(
     SAMPLE_RECORDS,
-    "가상 테스트 샘플 4건(실측 아님)을 표시 중입니다. 상단의 'replay_a.jsonl 파일 열기' 버튼으로 384건 실측 재생 파일을 불러오세요.",
+    "가상 테스트 샘플 4건(실제 운행 데이터 아님)을 표시 중입니다. 'replay_a.jsonl 파일 열기' 버튼으로 실제 운행 데이터 384건을 불러오세요.",
     false
   );
 }
@@ -663,10 +680,11 @@ const LIVE_MAX_AGE_SECONDS = 120;
 const LIVE_CLOCK_TOLERANCE_SECONDS = 5;
 const KNOWN_SOURCE_KINDS = ["live", "observed_replay", "synthetic"];
 
+// 오류·대기 때도 이전 차량 정보와 판정은 지운다(liveHoldRecord). 원인은 상세 분석에 남긴다.
 Object.assign(REASON_LABELS, {
-  live_waiting: "실시간 결과 파일(latest.json)이 아직 없습니다. 백엔드의 첫 발행을 기다리는 중입니다.",
-  live_fetch_failed: "실시간 결과 파일(latest.json)을 불러오지 못해 이전 차량 정보와 판정을 지웠습니다.",
-  live_invalid_response: "실시간 결과 형식이 올바르지 않아 이전 차량 정보와 판정을 지웠습니다."
+  live_waiting: "버스 정보를 기다리고 있습니다.",
+  live_fetch_failed: "버스 정보를 불러오지 못했습니다.",
+  live_invalid_response: "버스 정보를 불러오지 못했습니다."
 });
 
 const live = {
@@ -779,19 +797,42 @@ function renderLive(displayRecord, statusClass) {
   document.getElementById("frame-counter").textContent =
     displayRecord.update_id ? `갱신 #${displayRecord.update_id}` : "갱신 없음";
 
+  // 백엔드가 발행은 했지만 GBIS 조회에 실패한 결과는 정상 갱신으로 보이지 않게 한다.
+  const backendFailed = statusClass === "ok" && displayRecord.selection_reason === "api_unavailable";
+  const backendStale = statusClass === "ok" && displayRecord.selection_reason === "stale_observation";
+  const headerClass = backendFailed || backendStale ? "error" : statusClass;
+  const reason = displayRecord.selection_reason;
+  let headline;
+  if (headerClass === "ok") headline = "버스 정보 자동 갱신 중";
+  else if (reason === "live_waiting") headline = "버스 정보를 기다리는 중";
+  else if (reason === "live_fetch_failed" || reason === "live_invalid_response" || backendFailed) {
+    headline = "버스 정보를 불러오지 못했습니다";
+  } else headline = "최신 버스 정보를 확인할 수 없습니다";
+
+  const update = document.getElementById("update-status");
+  update.textContent = headline;
+  update.className = `update-status ${headerClass === "ok" ? "is-ok" : headerClass === "error" ? "is-error" : ""}`;
+
+  // 마지막 업데이트 = 수용한 결과의 위치 수신 시각(실제 버스 정보 수신). 브라우저 조회 시각이 아니다.
+  document.getElementById("last-time-label").textContent = "마지막 업데이트";
+  document.getElementById("last-received-time").textContent = formatClock(live.accepted?.last_received_at);
+
+  // 기술 정보는 접힌 상세 분석에만 둔다.
   const nowMs = Date.now();
   const pollText = live.lastPollAt
-    ? `마지막 조회 ${new Date(live.lastPollAt).toLocaleTimeString("ko-KR", { hour12: false })} ${live.lastPollOk ? "성공" : "실패"}`
-    : "조회 전";
+    ? `latest.json 마지막 조회 ${new Date(live.lastPollAt).toLocaleTimeString("ko-KR", { hour12: false })} ${live.lastPollOk ? "성공" : "실패"}`
+    : "latest.json 조회 전";
   const freshness = live.accepted
     ? ` · 판단 ${secondsAgo(live.accepted.as_of, nowMs)} · 위치 수신 ${secondsAgo(live.accepted.last_received_at, nowMs)}`
+      + ` · 갱신 #${live.accepted.update_id}`
     : "";
-  const text = `${LIVE_POLL_MS / 1000}초마다 자동 갱신 · ${pollText}${freshness}${live.note ? ` · ${live.note}` : ""}`;
-  const update = document.getElementById("update-status");
-  update.textContent = text;
-  update.className = `update-status ${statusClass === "ok" ? "is-ok" : statusClass === "error" ? "is-error" : ""}`;
+  const diagnostic = `화면 조회 주기 ${LIVE_POLL_MS / 1000}초(버스 정보 수집은 백엔드 약 60초) · ${pollText}${freshness}`
+    + `${live.note ? ` · ${live.note}` : ""}${reason ? ` · 상태 코드 ${reason}` : ""}`;
+  const diag = document.getElementById("live-diagnostics");
+  diag.hidden = false;
+  diag.textContent = diagnostic;
   const statusEl = document.getElementById("load-status");
-  statusEl.textContent = text;
+  statusEl.textContent = diagnostic;
   statusEl.className = `load-status ${statusClass}`;
 }
 
@@ -922,7 +963,7 @@ function startLiveMode() {
   document.getElementById("replay-panel").hidden = true;
 
   const modeLink = document.getElementById("mode-link");
-  modeLink.textContent = "실측 재생으로 돌아가기";
+  modeLink.textContent = "시뮬레이션 모드로 전환";
   modeLink.href = window.location.pathname;
 
   showLiveHold("live_waiting", "첫 조회 중");

@@ -48,7 +48,7 @@ python3 -m unittest discover -s tests -p 'test_live_bus_features.py' -v
 
 | 특징·근거 | 계산 |
 | --- | --- |
-| `current_seats`, `feature_observed_at`, `seat_confirmed_at`, `seat_source` | 기준 정차 지점(현재 순번 이하의 가장 가까운 실제 정차 지점)에서 마지막으로 받은 유효 좌석. 도착·출발·통과 응답 모두 쓰며, 통과(0) 좌석은 그 지점 출발 뒤 좌석이다(B5 재생 근거: 통과는 항상 같은 순번의 도착·출발 뒤에 나왔다). `feature_observed_at`은 그 값을 처음 받은 시각, `seat_confirmed_at`은 같은 값을 마지막으로 다시 받은 시각이다. 이번 응답 좌석이 없으면 같은 정차 지점의 값을 120초 안에서 유지한다. 단 도착(1) 좌석 뒤 상태가 바뀌었으면 승차를 관측하지 못했으므로 유지하지 않는다. 0석은 새 유효 좌석이 나올 때까지 다음 정차 지점에도 유지한다. 출처는 `api_stop`, `api_moving`, `carried_same_stop`, `carried_zero`. 운행이 바뀌면 좌석 기록은 새 운행에서 다시 시작한다. |
+| `current_seats`, `feature_observed_at`, `seat_confirmed_at`, `seat_source` | 기준 정차 지점(현재 순번 이하의 가장 가까운 실제 정차 지점)에서 마지막으로 받은 유효 좌석. 도착·출발·통과 응답 모두 쓰며, 통과(0) 좌석은 그 지점 출발 뒤 좌석이다(B5 재생 근거: 통과는 항상 같은 순번의 도착·출발 뒤에 나왔다). `feature_observed_at`은 그 값을 처음 받은 시각, `seat_confirmed_at`은 같은 값을 마지막으로 다시 받은 시각이다. 이번 응답 좌석이 없으면 같은 운행의 위치 응답이 유효한 동안 새 유효 좌석이 나올 때까지 최근 좌석을 유지한다. 다음 정차 지점으로 넘어가도, 120초가 지나도 유지한다. 그 사이 승차는 관측하지 못한 값이다. 출처는 `api_stop`, `api_moving`, `carried_same_stop`, `carried_previous_stop`, `carried_zero`. 운행이 바뀌면 좌석 기록은 새 운행에서 다시 시작한다. |
 | `previous_seats`, `previous_station_seq`, `previous_observed_at` | 같은 운행의 더 앞 기준 정차 지점 중 가장 최근 순번에서 마지막으로 받은 유효 좌석(그 지점 출발 뒤 좌석 포함)·순번·처음 받은 시각. 학습 자료의 "앞 정류장 마지막 태그"와 같은 의미다. |
 | `seat_delta` | 현재 − 이전. 하나라도 비면 `null`. |
 | `prediction_station_seq`, `stops_left` | 특징의 기준 정차 순번과, 그 뒤 예솔초를 포함해 남은 실제 정차 지점 수. 2번 경유 위치의 기준은 1번이며 남은 지점은 11개다. |
@@ -71,7 +71,7 @@ if row is not None:
 | --- | --- |
 | `location_unavailable`, `stale_position` | 마지막 성공 위치가 120초를 넘긴 뒤의 조회 실패·미수신, 또는 위치 응답의 유효 시간 초과. 한 번의 조회 실패는 직전 성공 위치가 유효하면 보류하지 않고 `location_api_status`로 알린다. |
 | `no_approaching_vehicle`, `ambiguous_next_vehicle`, `position_conflict`, `trip_uncertain` | 접근 차량 없음, 다음 차량 미확정, 같은 시각의 위치·좌석 정보 충돌, 또는 회차 연결이 불확실함 |
-| `unknown_current_seats`, `stale_seats` | 위 유지 규칙으로도 좌석을 정할 수 없음, 또는 같은 좌석을 다시 확인한 지 120초 초과. `unattributed_moving_seats`는 B5부터 생성하지 않는다. |
+| `unknown_current_seats`, `stale_seats` | 같은 운행에서 유효 좌석을 한 번도 받지 못함, 또는 API 좌석을 다시 확인한 지 120초 초과. `unattributed_moving_seats`는 B5부터 생성하지 않는다. |
 | `training_support_unconfigured`, `outside_training_support` | 학습 범위 설정 전, 또는 해당 정류장·시간대·요일의 유효 학습 행 없음 |
 
 ### 실측 출력 예시

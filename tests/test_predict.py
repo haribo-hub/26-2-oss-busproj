@@ -121,6 +121,13 @@ class GuidanceTests(unittest.TestCase):
                                   "previous_observed_at": "2026-12-03T07:59:00+09:00"})
         self.assertEqual(run(stale)["results"]["logistic_regression"]["abstain_reason"],
                          "stale_observation")
+        carried = changed(selected_vehicle={"remaining_seats": None, "effective_seats": 2,
+                                            "seat_source": "carried_previous_stop"},
+                          features={"feature_observed_at": "2026-12-03T07:58:00+09:00",
+                                    "seat_confirmed_at": "2026-12-03T07:59:00+09:00",
+                                    "previous_observed_at": "2026-12-03T07:57:00+09:00",
+                                    "seat_source": "carried_previous_stop"})
+        self.assertEqual(run(carried)["results"]["logistic_regression"]["prediction_status"], "ready")
 
     def test_score_below_threshold_is_not_full(self):
         result = run(artifact=make_artifact(score=0.3))

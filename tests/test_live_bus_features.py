@@ -134,19 +134,39 @@ class LiveBusTests(unittest.TestCase):
             self.assertEqual(features["seat_observation_age_seconds"], seconds - 20)
             self.assertIsNone(row["hold_reason"])
             self.assertEqual(model_input(row)["current_seats"], 8)
-        expired = self.tracker.update(locations(141, bus(1, 11, -1), bus(2, 10, 3)))
-        self.assertIsNone(expired["features"]["current_seats"])
-        self.assertEqual(expired["hold_reason"], "unknown_current_seats")
+        # 같은 운행의 위치 응답이 계속 오면 120초가 지나도 좌석을 유지한다.
+        later = self.tracker.update(locations(141, bus(1, 11, -1), bus(2, 10, 3)))
+        self.assertEqual(later["features"]["current_seats"], 8)
+        self.assertEqual(later["features"]["seat_source"], "carried_same_stop")
+        self.assertIsNone(later["hold_reason"])
 
-    def test_arrival_seats_are_not_carried_past_unobserved_boarding(self):
-        self.tracker.update(locations(0, bus(1, 10, 14, state=1)))
-        departed = self.tracker.update(locations(20, bus(1, 10, -1, state=2)))
-        self.assertIsNone(departed["features"]["current_seats"])
-        self.assertEqual(departed["hold_reason"], "unknown_current_seats")
-        same_state = self.tracker.update(locations(30, bus(1, 11, 9, state=1)))
-        self.assertEqual(same_state["features"]["current_seats"], 9)
-        repeated = self.tracker.update(locations(40, bus(1, 11, -1, state=1)))
-        self.assertEqual(repeated["features"]["seat_source"], "carried_same_stop")
+    def test_recent_seats_are_carried_to_later_stops_of_the_same_trip(self):
+        self.tracker.update(locations(0, bus(1, 9, 20)))
+        self.tracker.update(locations(20, bus(1, 10, 14, state=1)))
+        departed = self.tracker.update(locations(40, bus(1, 10, -1, state=2)))
+        self.assertEqual(departed["features"]["current_seats"], 14)
+        self.assertEqual(departed["features"]["seat_source"], "carried_same_stop")
+        next_stop = self.tracker.update(locations(300, bus(1, 11, -1, state=1)))
+        features = next_stop["features"]
+        self.assertEqual(features["prediction_station_seq"], 11)
+        self.assertEqual(features["current_seats"], 14)
+        self.assertEqual(features["seat_source"], "carried_previous_stop")
+        self.assertEqual(features["previous_seats"], 14)
+        self.assertEqual(features["previous_station_seq"], 10)
+        self.assertEqual(features["seat_delta"], 0)
+        self.assertEqual(features["seat_observation_age_seconds"], 280)
+        self.assertEqual(next_stop["selected_vehicle"]["effective_seats"], 14)
+        self.assertIsNone(next_stop["selected_vehicle"]["remaining_seats"])
+        self.assertIsNone(next_stop["hold_reason"])
+        fresh = self.tracker.update(locations(320, bus(1, 11, 9, state=2)))
+        self.assertEqual(fresh["features"]["seat_source"], "api_stop")
+        self.assertEqual(fresh["features"]["seat_delta"], -5)
+        # 위치 응답이 끊기면 유지한 좌석이 있어도 위치 만료로 보류한다.
+        self.assertEqual(self.tracker.current(START + timedelta(seconds=441))["hold_reason"],
+                         "stale_position")
+        new_trip = self.tracker.update(locations(800, bus(1, 12, -1)))
+        self.assertEqual(new_trip["hold_reason"], "trip_uncertain")
+        self.assertIsNone(new_trip["features"]["current_seats"])
 
     def test_zero_seats_are_kept_until_new_valid_seats(self):
         self.tracker.update(locations(0, bus(1, 9, 3)))
@@ -164,7 +184,8 @@ class LiveBusTests(unittest.TestCase):
         other = LiveBusTracker(self.stations, training_support=self.support)
         other.update(locations(0, bus(1, 10, 0)))
         other.update(locations(20, bus(1, 11, 4)))
-        self.assertIsNone(other.update(locations(40, bus(1, 12, -1)))["features"]["current_seats"])
+        rose = other.update(locations(40, bus(1, 12, -1)))["features"]
+        self.assertEqual((rose["current_seats"], rose["seat_source"]), (4, "carried_previous_stop"))
 
     def test_moving_repeats_use_distinct_stops_and_original_timestamp(self):
         self.tracker.update(locations(0, bus(4, 10, 8)))

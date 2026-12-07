@@ -468,16 +468,15 @@ class LiveBusTracker:
             current = entry
             source = ("api_stop" if position.sequence == seq and position.state in (1, 2)
                       else "api_moving")
-        elif entry is not None and (entry.seats == 0 or (
-                at - entry.confirmed_at <= self.max_age
-                # 도착(1) 좌석 뒤에 다른 상태로 바뀌었다면 그 사이 승차를 관측하지 못했다.
-                and not (entry.state == 1 and (position.sequence, position.state)
-                         != (entry.sequence, entry.state)))):
+        elif entry is not None:
+            # 위치 응답이 유효하고 같은 운행이면 새 유효 좌석이 올 때까지 최근 좌석을 유지한다(PR #45 A 의견).
+            # 그 사이 승차는 관측하지 못했으므로 출처를 따로 남긴다.
             current = entry
             source = "carried_zero" if entry.seats == 0 else "carried_same_stop"
-        elif entry is None and previous is not None and previous.seats == 0:
-            # 0석 이후 좌석이 다시 관측될 때까지는 같은 운행의 0석을 유지한다.
-            current, source = previous, "carried_zero"
+        elif previous is not None:
+            # 다음 정류장으로 넘어간 뒤에도 같은 운행의 최근 좌석을 유지한다.
+            current = previous
+            source = "carried_zero" if previous.seats == 0 else "carried_previous_stop"
         latest = current or previous
         age = (at - latest.observed_at).total_seconds() if latest else None
         bucket = f"{at.hour:02d}:{at.minute // 30 * 30:02d}"

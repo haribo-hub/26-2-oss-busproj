@@ -104,11 +104,13 @@ def regression_result(artifact, condition, features, at, vehicle, hold, bucket, 
     if observed is None:
         return abstain("unknown_current_seats")
     # 특징값의 경과 시간은 학습 자료처럼 이 좌석 값을 처음 받은 때부터 잰다.
-    # 만료 판단은 같은 값을 API가 마지막으로 다시 알려 준 시각으로 한다.
+    # API 좌석의 만료는 같은 값을 마지막으로 다시 받은 시각으로 판단한다. 유지한 좌석은
+    # 같은 운행의 위치 응답이 유효한 동안(guidance의 received_at 검사) 계속 쓴다.
     confirmed = timestamp(features.get("seat_confirmed_at")) or observed
+    carried = str(vehicle.get("seat_source") or "").startswith("carried_")
     age = (at - observed).total_seconds()
-    if (age < 0 or not 0 <= (at - confirmed).total_seconds() <= MAX_AGE or confirmed < observed
-            or confirmed > timestamp(vehicle["received_at"])):
+    if (age < 0 or confirmed < observed or confirmed > timestamp(vehicle["received_at"])
+            or (not carried and not 0 <= (at - confirmed).total_seconds() <= MAX_AGE)):
         return abstain("stale_observation")
     previous = features.get("previous_seats")
     previous_time = timestamp(features.get("previous_observed_at"))

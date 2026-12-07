@@ -140,6 +140,19 @@ class RunLiveTests(unittest.TestCase):
         self.assertEqual(frames[3]["selection_reason"], "api_unavailable")
         self.assertEqual(frames[3]["last_received_at"], frames[0]["last_received_at"])
         self.assertEqual(frames[4]["selected"]["remaining_seats"], 4)
+        self.assertEqual(frames[3]["location_api_status"], "unavailable")
+        self.assertEqual(frames[4]["location_api_status"], "ok")
+
+    def test_single_failed_poll_keeps_fresh_selection_and_reports_status(self):
+        frames, _ = self.execute([
+            self.stations, locations(0, bus(1, 11, 5)), failed("locations", 60),
+            locations(120, bus(1, 12, 4)),
+        ], [0, 60, 120])
+        self.assertEqual(frames[1]["selected"], frames[0]["selected"])
+        self.assertEqual(frames[1]["location_api_status"], "last_poll_failed")
+        self.assertIsNone(frames[1]["selection_reason"])
+        self.assertEqual(frames[1]["last_received_at"], frames[0]["last_received_at"])
+        self.assertEqual(frames[2]["location_api_status"], "ok")
 
     def test_invalid_live_output_is_rejected_before_loading_credentials(self):
         with patch.object(run_live.probe_api, "load_key") as load, redirect_stderr(StringIO()):

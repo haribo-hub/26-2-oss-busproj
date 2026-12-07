@@ -1,0 +1,125 @@
+{
+  "before": {
+    "guidance": {
+      "current_seat": {
+        "all": {
+          "count": 321,
+          "total": 384,
+          "percent": 83.59
+        },
+        "commute_0700_0900": {
+          "count": 196,
+          "total": 240,
+          "percent": 81.67
+        }
+      },
+      "historical_rate": {
+        "all": {
+          "count": 221,
+          "total": 384,
+          "percent": 57.55
+        },
+        "commute_0700_0900": {
+          "count": 221,
+          "total": 240,
+          "percent": 92.08
+        }
+      },
+      "logistic_regression": {
+        "all": {
+          "count": 147,
+          "total": 384,
+          "percent": 38.28
+        },
+        "commute_0700_0900": {
+          "count": 147,
+          "total": 240,
+          "percent": 61.25
+        }
+      }
+    },
+    "regression_abstain_reasons": {
+      "unknown_current_seats": 64,
+      "stale_observation": 42,
+      "ambiguous_next_vehicle": 11,
+      "outside_training_support": 110,
+      "api_unavailable": 1,
+      "trip_unconfirmed": 1,
+      "no_approaching_vehicle": 8
+    },
+    "regression_alerts": 10,
+    "selected_api_zero_seats": 15,
+    "seat_sources": {
+      "api_stop": 363
+    }
+  },
+  "after": {
+    "guidance": {
+      "current_seat": {
+        "all": {
+          "count": 363,
+          "total": 384,
+          "percent": 94.53
+        },
+        "commute_0700_0900": {
+          "count": 221,
+          "total": 240,
+          "percent": 92.08
+        }
+      },
+      "historical_rate": {
+        "all": {
+          "count": 221,
+          "total": 384,
+          "percent": 57.55
+        },
+        "commute_0700_0900": {
+          "count": 221,
+          "total": 240,
+          "percent": 92.08
+        }
+      },
+      "logistic_regression": {
+        "all": {
+          "count": 194,
+          "total": 384,
+          "percent": 50.52
+        },
+        "commute_0700_0900": {
+          "count": 194,
+          "total": 240,
+          "percent": 80.83
+        }
+      }
+    },
+    "regression_abstain_reasons": {
+      "outside_training_support": 169,
+      "ambiguous_next_vehicle": 11,
+      "api_unavailable": 1,
+      "trip_unconfirmed": 1,
+      "no_approaching_vehicle": 8
+    },
+    "regression_alerts": 4,
+    "selected_api_zero_seats": 15,
+    "seat_sources": {
+      "api_moving": 115,
+      "api_stop": 248
+    }
+  },
+  "seat_holds_with_valid_api_seats": {
+    "before": 106,
+    "before_in_training_support": 62,
+    "regression_ready_after": 57,
+    "regression_ready_after_in_training_support": 57,
+    "still_abstained_after_by_reason": {
+      "outside_training_support": 49
+    }
+  },
+  "regression_transitions": {
+    "abstained_to_ready:unknown_current_seats": 33,
+    "both_ready": 137,
+    "both_ready_same_decision": 133,
+    "ready_to_abstained:outside_training_support": 10,
+    "abstained_to_ready:stale_observation": 24
+  }
+}

@@ -410,8 +410,9 @@ body {
 .vehicle-facts dt { font-size: 13px; color: var(--ink-60); }
 .vehicle-facts dd { margin: 2px 0 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .analysis-foot { margin: 12px 0 4px; font-size: 13px; color: var(--ink-40); }
+.live-diagnostics { margin: 12px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-60); word-break: break-all; }
 
-/* ---------- 실측 재생 컨트롤 (보조) ---------- */
+/* ---------- 시뮬레이션 컨트롤 (보조) ---------- */
 .replay-panel {
   background: transparent;
   border: 1px solid var(--hairline);
@@ -428,6 +429,7 @@ body {
 }
 .replay-head h2 { margin: 0; font-size: 17px; font-weight: 700; }
 .frame-counter { font-variant-numeric: tabular-nums; color: var(--ink-60); }
+.replay-intro { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--ink-60); }
 
 .replay-controls {
   margin-top: 14px;

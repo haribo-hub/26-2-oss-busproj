@@ -19,8 +19,8 @@
         <div class="header-meta">
           <span id="update-status" class="update-status">데이터 확인 중</span>
           <span class="meta-sep" aria-hidden="true">·</span>
-          <span class="last-observed">마지막 관측 <strong id="last-received-time">-</strong></span>
-          <a class="mode-link" id="mode-link" href="?mode=live">실시간 보기</a>
+          <span class="last-observed"><span id="last-time-label">관측 시각</span> <strong id="last-received-time">-</strong></span>
+          <a class="mode-link" id="mode-link" href="?mode=live">실시간 모드로 전환</a>
         </div>
       </header>
 
@@ -90,16 +90,18 @@
           <div><dt>판단 시각</dt><dd id="as-of-time">-</dd></div>
           <div><dt>위치 수신</dt><dd id="vehicle-received-at">-</dd></div>
         </dl>
+        <p id="live-diagnostics" class="live-diagnostics" hidden></p>
         <p class="analysis-foot">위험 점수(score)는 0~1 출력값을 백분율로만 바꿔 표시합니다. 현재 좌석 기준선은 점수가 없습니다.</p>
       </details>
     </section>
 
-    <!-- 3. 실측 재생 컨트롤 (보조) -->
-    <section id="replay-panel" class="replay-panel" aria-label="실측 재생 컨트롤">
+    <!-- 3. 시뮬레이션 컨트롤 (보조). id·파일명은 호환을 위해 replay를 유지한다. -->
+    <section id="replay-panel" class="replay-panel" aria-label="시뮬레이션 컨트롤">
       <div class="replay-head">
-        <h2>실측 재생</h2>
+        <h2>시뮬레이션</h2>
         <span id="frame-counter" class="frame-counter">0 / 0</span>
       </div>
+      <p class="replay-intro">실제 수집한 버스 운행 데이터를 기반으로 만석 위험 예측 서비스를 체험할 수 있습니다. 당시 수집한 GBIS API 응답을 시간순으로 넣어 운행 상황을 재현하며, 가상 테스트 데이터와는 구분해 표시합니다.</p>
 
       <div class="replay-controls">
         <div class="btn-row">
@@ -119,7 +121,7 @@
         </div>
       </div>
 
-      <input type="range" id="frame-slider" class="frame-slider" min="0" max="0" value="0" aria-label="재생 프레임 위치" />
+      <input type="range" id="frame-slider" class="frame-slider" min="0" max="0" value="0" aria-label="시뮬레이션 기록 위치" />
 
       <div class="jump-row">
         <span class="jump-label">시연용 빠른 이동</span>
@@ -134,7 +136,7 @@
           replay_a.jsonl 파일 열기
           <input type="file" id="jsonl-file-input" accept=".jsonl,.json,.txt" hidden />
         </label>
-        <p id="load-status" class="load-status">재생 파일을 확인하는 중입니다.</p>
+        <p id="load-status" class="load-status">실제 운행 데이터를 확인하는 중입니다.</p>
       </div>
 
       <dl class="stats-grid">

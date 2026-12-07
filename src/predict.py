@@ -14,6 +14,7 @@ from src.train_seat_model import CONDITIONS, FEATURES
 STOPS = (1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
 KST = ZoneInfo("Asia/Seoul")
 MAX_AGE = 120
+MIN_TRAINED_SEATS = 1
 METHODS = ("current_seat", "historical_rate", "logistic_regression")
 FEATURE_HOLDS = {
     "outside_training_support", "training_support_unconfigured", "unknown_current_seats",
@@ -65,10 +66,16 @@ def display_vehicle(vehicle, anchor):
         kind, anchor = "unknown", None
     next_seq = STOPS[STOPS.index(anchor) + 1] if anchor is not None else None
     seats = vehicle.get("remaining_seats")
+    # 이전 STEP 5 출력에는 보완 좌석이 없다. 그때는 API 좌석을 그대로 판정 좌석으로 쓴다.
+    effective = vehicle.get("effective_seats", seats)
+    source = vehicle.get("seat_source", "api_stop" if valid_seat_count(seats) else None)
+    effective = effective if valid_seat_count(effective) else None
     return {"trip_id": vehicle["trip_id"], "vehicle_id": vehicle["vehicle_id"],
             "position_kind": kind, "station_seq": anchor, "next_station_seq": next_seq,
             "received_at": vehicle.get("received_at"),
             "remaining_seats": seats if valid_seat_count(seats) else None,
+            "effective_seats": effective,
+            "seat_source": source if effective is not None else None,
             "eta_seconds": vehicle.get("eta_seconds")}
 
 
@@ -80,8 +87,12 @@ def regression_result(artifact, condition, features, at, vehicle, hold, bucket, 
     if hold and hold != "training_support_unconfigured":
         return abstain(public_reason(hold))
     seats = features.get("current_seats")
-    if not valid_seat_count(seats) or seats != vehicle["remaining_seats"]:
+    if not valid_seat_count(seats) or seats != vehicle["effective_seats"]:
         return abstain("unknown_current_seats")
+    if seats < MIN_TRAINED_SEATS:
+        # 조건 A의 학습 자료에는 0석 입력이 없다(최소 1석). 점수가 학습 범위 밖 외삽이므로
+        # 미래 위험 판정을 내지 않는다. 현재 만석은 current_seat 방법이 따로 알린다.
+        return abstain("outside_training_support")
     seq = features.get("prediction_station_seq")
     if (seq not in STOPS[:-1] or seq != vehicle["station_seq"]
             or features.get("stops_left") != sum(s > seq for s in STOPS)
@@ -92,8 +103,12 @@ def regression_result(artifact, condition, features, at, vehicle, hold, bucket, 
     observed = timestamp(features.get("feature_observed_at"))
     if observed is None:
         return abstain("unknown_current_seats")
+    # 특징값의 경과 시간은 학습 자료처럼 이 좌석 값을 처음 받은 때부터 잰다.
+    # 만료 판단은 같은 값을 API가 마지막으로 다시 알려 준 시각으로 한다.
+    confirmed = timestamp(features.get("seat_confirmed_at")) or observed
     age = (at - observed).total_seconds()
-    if not 0 <= age <= MAX_AGE or observed > timestamp(vehicle["received_at"]):
+    if (age < 0 or not 0 <= (at - confirmed).total_seconds() <= MAX_AGE or confirmed < observed
+            or confirmed > timestamp(vehicle["received_at"])):
         return abstain("stale_observation")
     previous = features.get("previous_seats")
     previous_time = timestamp(features.get("previous_observed_at"))
@@ -139,7 +154,7 @@ def guidance(artifact, update, *, condition, source_kind, stream_id, update_id):
 
     results = {name: abstain(reason) for name in METHODS}
     if selected:
-        seats = predict_full(selected["remaining_seats"])
+        seats = predict_full(selected["effective_seats"])
         results["current_seat"] = (abstain("stale_observation") if hold == "stale_seats"
                                    else abstain("unknown_current_seats") if seats is None
                                    else classify(seats))
@@ -156,6 +171,7 @@ def guidance(artifact, update, *, condition, source_kind, stream_id, update_id):
             "route_id": "233000136", "direction": "gangnam", "target_station_id": "233002421",
             "target_station_seq": 13, "as_of": update["prediction_time"],
             "last_received_at": update.get("last_received_at", raw.get("received_at") if raw else None),
+            "location_api_status": update.get("location_api_status"),
             "selected": selected, "selection_reason": reason, "results": results}
 
 

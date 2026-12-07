@@ -40,19 +40,20 @@ python3 -m unittest discover -s tests -p 'test_live_bus_features.py' -v
 | 출력 | 의미 |
 | --- | --- |
 | `prediction_time` | 레코드 수신 또는 실패 처리 시각. `current(at)` 호출 시에는 전달받은 판단 시각 |
-| `selected_vehicle` | `vehicle_id`, `trip_id`, `station_id`는 문자열, `station_seq`, `state_cd`는 정수. `remaining_seats`는 원본 위치 응답의 0 이상 정수 또는 `null`. `received_at`은 그 위치 행의 수신 시각. `eta_seconds`는 일치한 도착정보의 남은 초 또는 `null` |
+| `selected_vehicle` | `vehicle_id`, `trip_id`, `station_id`는 문자열, `station_seq`, `state_cd`는 정수. `remaining_seats`는 원본 위치 응답의 0 이상 정수 또는 `null`. `effective_seats`·`seat_source`는 판정에 쓰는 좌석과 그 출처(아래 `features`와 같음). `received_at`은 그 위치 행의 수신 시각. `eta_seconds`는 일치한 도착정보의 남은 초 또는 `null` |
 | `features` | 아래 STEP 4 호환 특징과 관측 근거 |
 | `training_rows` | 설정한 학습 조건에서 같은 정류장·KST 30분 구간·요일의 유효 학습 입력 수. 학습 범위 미설정 또는 후보가 없으면 `null` |
 | `hold_reason` | 입력을 B에게 전달할 수 있으면 `null`, 그 외에는 아래 보류 코드 |
+| `location_api_status` | `ok`, `last_poll_failed`(마지막 위치 조회 실패, 직전 성공 위치가 아직 유효), `unavailable`(수신 실패로 판정 불가) |
 
 | 특징·근거 | 계산 |
 | --- | --- |
-| `current_seats`, `feature_observed_at` | 현재 정차 지점의 유효한 도착·출발 좌석과 수신 시각. 교차로·경유 위치에서는 현재 순번 이하의 가장 가까운 실제 정차 지점을 기준으로 삼고, 같은 회차에서 그 지점에 이미 받은 좌석이 통과 응답의 유효 좌석과 일치할 때만 재사용한다. 통과 응답이나 값·상태가 같은 정차 응답의 반복은 좌석 시각을 갱신하지 않는다. |
-| `previous_seats`, `previous_station_seq`, `previous_observed_at` | 같은 운행의 더 앞 실제 정차 지점 중 가장 최근 순번의 유효 좌석·순번·시각. 같은 정류장 반복이나 경유·통과 행은 이전 정류장이 되지 않는다. |
+| `current_seats`, `feature_observed_at`, `seat_confirmed_at`, `seat_source` | 기준 정차 지점(현재 순번 이하의 가장 가까운 실제 정차 지점)에서 마지막으로 받은 유효 좌석. 도착·출발·통과 응답 모두 쓰며, 통과(0) 좌석은 그 지점 출발 뒤 좌석이다(B5 재생 근거: 통과는 항상 같은 순번의 도착·출발 뒤에 나왔다). `feature_observed_at`은 그 값을 처음 받은 시각, `seat_confirmed_at`은 같은 값을 마지막으로 다시 받은 시각이다. 이번 응답 좌석이 없으면 같은 정차 지점의 값을 120초 안에서 유지한다. 단 도착(1) 좌석 뒤 상태가 바뀌었으면 승차를 관측하지 못했으므로 유지하지 않는다. 0석은 새 유효 좌석이 나올 때까지 다음 정차 지점에도 유지한다. 출처는 `api_stop`, `api_moving`, `carried_same_stop`, `carried_zero`. 운행이 바뀌면 좌석 기록은 새 운행에서 다시 시작한다. |
+| `previous_seats`, `previous_station_seq`, `previous_observed_at` | 같은 운행의 더 앞 기준 정차 지점 중 가장 최근 순번에서 마지막으로 받은 유효 좌석(그 지점 출발 뒤 좌석 포함)·순번·처음 받은 시각. 학습 자료의 "앞 정류장 마지막 태그"와 같은 의미다. |
 | `seat_delta` | 현재 − 이전. 하나라도 비면 `null`. |
 | `prediction_station_seq`, `stops_left` | 특징의 기준 정차 순번과, 그 뒤 예솔초를 포함해 남은 실제 정차 지점 수. 2번 경유 위치의 기준은 1번이며 남은 지점은 11개다. |
 | `time_bucket`, `weekday` | 예측 시각의 KST 30분 구간(`HH:MM`)과 월요일 0~일요일 6 |
-| `seat_observation_age_seconds` | 판단 시각 − 현재 좌석 수신 시각. 현재 좌석이 비면 앞 정류장 좌석 수신 시각 사용. 둘 다 비면 `null`. |
+| `seat_observation_age_seconds` | 판단 시각 − 현재 좌석 값을 처음 받은 시각(학습 자료의 마지막 태그 경과 시간과 같은 의미). 현재 좌석이 비면 앞 정류장 좌석 기준. 둘 다 비면 `null`. 만료 판단은 이 값이 아니라 `seat_confirmed_at`으로 한다. |
 
 **B 모델**은 `model_input(result)`로 STEP 4의 `X` 예제와 순서가 같은 숫자 열 7개를 받는다. `current_seats`, `previous_seats`, `seat_delta`, `stops_left`, `time_bucket_minutes`, `weekday`, `seat_observation_age_seconds` 순이다. `time_bucket_minutes`는 실수이고, 이전 관측이 없으면 `previous_seats`와 `seat_delta`가 `None`이다. B의 pandas·scikit-learn 파이프라인에서 학습에 쓴 결측 처리와 열 순서를 그대로 적용한다. 보류 시 반환값은 `None`이다. CLI는 동일한 값을 `model_input` 열로 출력한다.
 
@@ -68,9 +69,9 @@ if row is not None:
 
 | 보류 코드 | 화면에 전달할 의미 |
 | --- | --- |
-| `location_unavailable`, `stale_position` | 조회 실패·미수신, 또는 위치 응답의 유효 시간 초과 |
+| `location_unavailable`, `stale_position` | 마지막 성공 위치가 120초를 넘긴 뒤의 조회 실패·미수신, 또는 위치 응답의 유효 시간 초과. 한 번의 조회 실패는 직전 성공 위치가 유효하면 보류하지 않고 `location_api_status`로 알린다. |
 | `no_approaching_vehicle`, `ambiguous_next_vehicle`, `position_conflict`, `trip_uncertain` | 접근 차량 없음, 다음 차량 미확정, 같은 시각의 위치·좌석 정보 충돌, 또는 회차 연결이 불확실함 |
-| `unknown_current_seats`, `unattributed_moving_seats`, `stale_seats` | 좌석 미관측, 이동 좌석을 정차 관측에 연결할 근거 부족, 또는 현재 좌석 유효 시간 초과 |
+| `unknown_current_seats`, `stale_seats` | 위 유지 규칙으로도 좌석을 정할 수 없음, 또는 같은 좌석을 다시 확인한 지 120초 초과. `unattributed_moving_seats`는 B5부터 생성하지 않는다. |
 | `training_support_unconfigured`, `outside_training_support` | 학습 범위 설정 전, 또는 해당 정류장·시간대·요일의 유효 학습 행 없음 |
 
 ### 실측 출력 예시

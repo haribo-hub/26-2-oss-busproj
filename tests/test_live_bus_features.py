@@ -72,7 +72,10 @@ class LiveBusTests(unittest.TestCase):
         self.assertEqual(row["selected_vehicle"]["vehicle_id"], "2")
         self.assertEqual(row["features"]["stops_left"], 11)
         self.assertEqual(row["features"]["prediction_station_seq"], 1)
-        self.assertEqual(row["hold_reason"], "unattributed_moving_seats")
+        # 2번(미정차) 통과 좌석은 1번 출발 뒤 좌석으로 쓴다. 이 시험의 학습 범위는 4~12번이다.
+        self.assertEqual(row["features"]["current_seats"], 10)
+        self.assertEqual(row["features"]["seat_source"], "api_moving")
+        self.assertEqual(row["hold_reason"], "outside_training_support")
 
     def test_target_arrival_switches_and_old_approach_does_not_return(self):
         first = self.tracker.update(locations(0, bus(1, 12, state=0), bus(2, 10)))
@@ -116,7 +119,7 @@ class LiveBusTests(unittest.TestCase):
         confirmed = self.tracker.update(locations(100, bus(1, 14), bus(2, 12)))
         self.assertEqual(confirmed["selected_vehicle"]["vehicle_id"], "2")
 
-    def test_missing_current_seats_do_not_skip_first_bus_or_fill_from_history(self):
+    def test_missing_current_seats_keep_same_stop_value_without_skipping_first_bus(self):
         self.tracker.update(locations(0, bus(1, 10, 14), bus(2, 9, 4)))
         self.tracker.update(locations(20, bus(1, 11, 8), bus(2, 10, 3)))
         for seconds, missing in ((30, -1), (40, None), (50, True)):
@@ -124,11 +127,44 @@ class LiveBusTests(unittest.TestCase):
             features = row["features"]
             self.assertEqual(row["selected_vehicle"]["vehicle_id"], "1")
             self.assertIsNone(row["selected_vehicle"]["remaining_seats"])
-            self.assertIsNone(features["current_seats"])
-            self.assertIsNone(features["seat_delta"])
-            self.assertEqual(features["seat_observation_age_seconds"], seconds)
-            self.assertEqual(row["hold_reason"], "unknown_current_seats")
-            self.assertIsNone(model_input(row))
+            self.assertEqual(row["selected_vehicle"]["effective_seats"], 8)
+            self.assertEqual(features["seat_source"], "carried_same_stop")
+            self.assertEqual(features["current_seats"], 8)
+            self.assertEqual(features["seat_delta"], -6)
+            self.assertEqual(features["seat_observation_age_seconds"], seconds - 20)
+            self.assertIsNone(row["hold_reason"])
+            self.assertEqual(model_input(row)["current_seats"], 8)
+        expired = self.tracker.update(locations(141, bus(1, 11, -1), bus(2, 10, 3)))
+        self.assertIsNone(expired["features"]["current_seats"])
+        self.assertEqual(expired["hold_reason"], "unknown_current_seats")
+
+    def test_arrival_seats_are_not_carried_past_unobserved_boarding(self):
+        self.tracker.update(locations(0, bus(1, 10, 14, state=1)))
+        departed = self.tracker.update(locations(20, bus(1, 10, -1, state=2)))
+        self.assertIsNone(departed["features"]["current_seats"])
+        self.assertEqual(departed["hold_reason"], "unknown_current_seats")
+        same_state = self.tracker.update(locations(30, bus(1, 11, 9, state=1)))
+        self.assertEqual(same_state["features"]["current_seats"], 9)
+        repeated = self.tracker.update(locations(40, bus(1, 11, -1, state=1)))
+        self.assertEqual(repeated["features"]["seat_source"], "carried_same_stop")
+
+    def test_zero_seats_are_kept_until_new_valid_seats(self):
+        self.tracker.update(locations(0, bus(1, 9, 3)))
+        self.tracker.update(locations(20, bus(1, 10, 0)))
+        for seconds, seq, state in ((200, 10, 0), (260, 11, 1), (320, 11, 2)):
+            row = self.tracker.update(locations(seconds, bus(1, seq, -1, state=state)))
+            self.assertEqual(row["features"]["current_seats"], 0)
+            self.assertEqual(row["features"]["seat_source"], "carried_zero")
+            self.assertEqual(row["selected_vehicle"]["effective_seats"], 0)
+            self.assertIsNone(row["selected_vehicle"]["remaining_seats"])
+        fresh = self.tracker.update(locations(380, bus(1, 12, 2)))
+        self.assertEqual(fresh["features"]["current_seats"], 2)
+        self.assertEqual(fresh["features"]["seat_source"], "api_stop")
+        self.assertEqual(fresh["features"]["previous_seats"], 0)
+        other = LiveBusTracker(self.stations, training_support=self.support)
+        other.update(locations(0, bus(1, 10, 0)))
+        other.update(locations(20, bus(1, 11, 4)))
+        self.assertIsNone(other.update(locations(40, bus(1, 12, -1)))["features"]["current_seats"])
 
     def test_moving_repeats_use_distinct_stops_and_original_timestamp(self):
         self.tracker.update(locations(0, bus(4, 10, 8)))
@@ -148,17 +184,21 @@ class LiveBusTests(unittest.TestCase):
             "seat_observation_age_seconds": 45,
         })
 
-    def test_moving_change_and_unobserved_stop_do_not_create_stop_records(self):
+    def test_moving_seats_belong_to_the_last_passed_stop(self):
         self.tracker.update(locations(0, bus(1, 10, 9)))
         changed = self.tracker.update(locations(10, bus(1, 10, 7, state=0)))
         self.assertEqual(changed["selected_vehicle"]["remaining_seats"], 7)
-        self.assertEqual(changed["hold_reason"], "unattributed_moving_seats")
+        self.assertEqual(changed["features"]["current_seats"], 7)
+        self.assertEqual(changed["features"]["seat_source"], "api_moving")
+        self.assertEqual(changed["features"]["seat_observation_age_seconds"], 0)
+        self.assertIsNone(changed["hold_reason"])
         moving = self.tracker.update(locations(20, bus(1, 11, 9, state=0)))
-        self.assertIsNone(moving["features"]["current_seats"])
+        self.assertEqual(moving["features"]["current_seats"], 9)
+        self.assertEqual(moving["features"]["previous_seats"], 7)
         self.assertEqual(moving["features"]["previous_station_seq"], 10)
         next_stop = self.tracker.update(locations(30, bus(1, 12, 0)))
         self.assertEqual(next_stop["features"]["seat_delta"], -9)
-        self.assertEqual(next_stop["features"]["previous_station_seq"], 10)
+        self.assertEqual(next_stop["features"]["previous_station_seq"], 11)
         self.assertEqual(model_input(next_stop)["current_seats"], 0)
 
     def test_seat_changes_at_one_stop_keep_the_earlier_stop_as_previous(self):
@@ -173,8 +213,11 @@ class LiveBusTests(unittest.TestCase):
     def test_stale_seat_and_stale_position_use_separate_evidence(self):
         self.tracker.update(locations(0, bus(1, 11, 8)))
         repeated = self.tracker.update(locations(121, bus(1, 11, 8)))
-        self.assertEqual(repeated["hold_reason"], "stale_seats")
+        # 같은 좌석을 새 응답이 다시 알려 줬으므로 만료가 아니다. 경과 시간은 처음 받은 때부터 잰다.
+        self.assertIsNone(repeated["hold_reason"])
         self.assertEqual(repeated["features"]["seat_observation_age_seconds"], 121)
+        self.assertEqual(repeated["features"]["seat_confirmed_at"],
+                         (START + timedelta(seconds=121)).isoformat())
         self.assertEqual(self.tracker.current(START + timedelta(seconds=242))["hold_reason"], "stale_position")
 
     def test_eta_matches_target_direction_vehicle_and_freshness(self):
@@ -249,7 +292,14 @@ class LiveBusTests(unittest.TestCase):
         failure = locations(50, code=1)
         failure["received_at"] = None
         failure["error"] = {"reason": "network_error", "failed_at": (START + timedelta(seconds=50)).isoformat()}
-        self.assertEqual(self.tracker.update(failure)["hold_reason"], "location_unavailable")
+        failed = self.tracker.update(failure)
+        # 마지막 성공 응답(20초)이 아직 유효하므로 수신 실패 한 번으로 판정을 멈추지 않는다.
+        self.assertIsNone(failed["hold_reason"])
+        self.assertEqual(failed["location_api_status"], "last_poll_failed")
+        self.assertEqual(failed["features"]["current_seats"], 9)
+        expired = self.tracker.current(START + timedelta(seconds=141))
+        self.assertEqual(expired["hold_reason"], "location_unavailable")
+        self.assertEqual(expired["location_api_status"], "unavailable")
         empty = self.tracker.update(locations(60, code=4))
         self.assertEqual(empty["hold_reason"], "no_approaching_vehicle")
         self.assertIsNone(empty["selected_vehicle"])

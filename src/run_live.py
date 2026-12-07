@@ -69,8 +69,12 @@ def location_update(tracker, record, at):
             # 결과 없음(코드 4)은 추적기가 처리하는 정상 빈 목록이다.
             read_response(record, "busLocationList")
         except (KeyError, TypeError, ValueError):
-            # 기존에 위치 충돌이 있어도 이번 API 실패는 즉시 화면에 알린다.
-            update["hold_reason"] = "location_unavailable"
+            update["location_api_status"] = "last_poll_failed"
+            # 직전 성공 위치로 판정할 차량이 남아 있으면 판정을 유지하고 실패 사실만 함께 알린다.
+            # 판정할 차량이 없으면(위치 충돌·만료 포함) 이번 API 실패를 화면에 알린다.
+            if update.get("selected_vehicle") is None or update.get("hold_reason") == "stale_position":
+                update["hold_reason"] = "location_unavailable"
+                update["location_api_status"] = "unavailable"
     last_received = tracker.location_received
     update["last_received_at"] = last_received.isoformat() if last_received else None
     return update

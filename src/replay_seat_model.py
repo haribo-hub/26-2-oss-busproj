@@ -180,7 +180,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True, help="팀이 학습한 joblib 모델 파일")
-    parser.add_argument("--condition", default="a", help="학습 조건(B2: a·d·e, B6: 모델 파일의 조건 이름)")
+    parser.add_argument("--condition", help="학습 조건(B2: a·d·e, B6: 모델 파일의 조건 이름). 생략하면 모델 파일의 선택 조건")
     parser.add_argument("--updates", type=Path, required=True, help="B → C 판단 JSON Lines 출력 경로")
     parser.add_argument("--summary", type=Path, required=True, help="API 관측 대조 집계 JSON 출력 경로")
     parser.add_argument("zips", nargs="+", type=Path)
@@ -190,6 +190,7 @@ def main():
     if {args.updates.resolve(), args.summary.resolve()} & {p.resolve() for p in [args.artifact, *args.zips]}:
         parser.error("출력 경로가 입력 파일과 같습니다.")
     artifact = joblib.load(args.artifact)
+    args.condition = args.condition or artifact["selected_condition"]
     if args.condition not in artifact["models"]:
         parser.error(f"모델 파일에 없는 학습 조건입니다: {args.condition}")
     args.updates.parent.mkdir(parents=True, exist_ok=True)

@@ -20,7 +20,8 @@ from .predict import guidance
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = REPO_ROOT / "models" / "b2" / "seat_model.joblib"
+# 최종 모델: B6 조건 2(개선 입력 + 직접 관측 정답). 조건 이름은 모델 파일의 selected_condition을 쓴다.
+MODEL_PATH = REPO_ROOT / "models" / "b6" / "a12_conditions.joblib"
 INTERVAL_SECONDS = 60
 
 
@@ -83,10 +84,11 @@ def location_update(tracker, record, at):
 def run(output, artifact, key, context, limit):
     tracker = None
     stream_id = uuid4().hex
+    condition = artifact["selected_condition"]
     for update_id in count(1):
         started = time.monotonic()
         if tracker is None:
-            tracker = fetch_stations(key, context, artifact["support"]["a"])
+            tracker = fetch_stations(key, context, artifact["support"][condition])
         if tracker is None:
             update = {"prediction_time": datetime.now(KST).isoformat(),
                       "hold_reason": "location_unavailable", "last_received_at": None}
@@ -98,12 +100,12 @@ def run(output, artifact, key, context, limit):
             if "error" in record:
                 print(f"위치 조회 기록 ({record['error']['reason']})", file=sys.stderr)
 
-        result = guidance(artifact, update, condition="a", source_kind="live",
+        result = guidance(artifact, update, condition=condition, source_kind="live",
                           stream_id=stream_id, update_id=update_id)
         save_latest(output, result)
         model = result["results"]["logistic_regression"]
         status = model["abstain_reason"] or model["prediction_status"]
-        print(f"갱신 {update_id} · {result['as_of']} · 모델 A {status}", flush=True)
+        print(f"갱신 {update_id} · {result['as_of']} · 모델 {condition} {status}", flush=True)
         if update_id == limit:
             return
         time.sleep(max(0, INTERVAL_SECONDS - (time.monotonic() - started)))

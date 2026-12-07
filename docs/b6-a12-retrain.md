@@ -140,7 +140,7 @@ A는 재학습 후 0석 입력도 회귀로 예측하자고 했다(PR #45). 조�
 
 C가 화면에서 바꾸거나 확인할 것은 다음과 같다.
 
-- 웹의 재생 모드는 아직 `docs/b2-results/replay_a.jsonl`(기존 모델, B5 이전)을 자동으로 연다(`app.js` 자동 탐색 경로, README 공개 폴더 복사 명령). 최종 모델로 시연하려면 `docs/b6-results/replay_c2_new_observed.jsonl`로 바꾼다.
+- 웹의 재생 모드는 B6 시점에 `docs/b2-results/replay_a.jsonl`(기존 모델, B5 이전)을 자동으로 열었다. B7에서 `app.js` 자동 탐색 경로와 README 공개 폴더 복사 명령을 `docs/b6-results/replay_c2_new_observed.jsonl`로 바꿨다([B7 기록](b7-final-integration.md)).
 - 좌석 표시는 `selected.effective_seats`를 쓴다. `seat_source`가 `carried_`로 시작하면 이번 응답의 좌석이 아니라 "최근 확인 좌석"이라고 표시한다. `remaining_seats`는 이번 API 원본 좌석이며 비어 있을 수 있다.
 - 0석이면 `current_seat`는 만석(`predicted_full=true`)이다. `logistic_regression`은 `abstain_reason=outside_training_support`로 보류한다. "현재 만석, 도착 시 위험 판정 보류"처럼 두 결과를 함께 보여 준다.
 - `location_api_status`가 `last_poll_failed`이면 직전 위치로 판정 중이라는 안내를 붙일 수 있다.

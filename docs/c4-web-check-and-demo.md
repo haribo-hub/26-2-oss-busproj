@@ -3,6 +3,8 @@
 기준 커밋: 원격 `main` `1de2028` (PR #22·#25 병합 후). 작업 브랜치: `fix/c4/demo-display-check` (Issue #27).
 입력: B의 `docs/b2-results/replay_a.jsonl` (조건 A, 384건), 대조용 원본: `data/live_validation/2026-12-03.zip`, `2026-12-04.zip`.
 
+> B7(2026-12-07) 이후 웹은 최종 모델의 `docs/b6-results/replay_c2_new_observed.jsonl`을 자동으로 연다. 아래 장면 번호와 화면 값은 기존 모델 `replay_a.jsonl` 기준 기록이다. 최종 연동 확인은 [B7 기록](b7-final-integration.md)을 본다.
+
 이 문서는 AI 도구(Claude)가 2026-12-05에 실행한 결과다. 팀원이 VMware Ubuntu에서 같은 절차로 다시 확인해야 한다.
 
 ## 실행 환경

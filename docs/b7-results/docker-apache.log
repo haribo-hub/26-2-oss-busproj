@@ -1,0 +1,90 @@
+== B7 Docker 검증 2026-12-07T23:12:17+09:00
+docker 실행: sudo
+Docker version 29.1.3, build 29.1.3-0ubuntu4.1
+Docker Compose version 2.40.3+ds1-0ubuntu1
+== 스냅숏
+403e8eb3f19fafd799e7389b2c7ffc3bae949ff23318b0f39bedf6ab7cbb0365  Dockerfile
+f5bb482b17fd4526b93802e62a9198527ab9987bec1c2d43c5e86b4c99dbc25f  compose.yaml
+527c14757b24b68bbaf47a2e9e523d9e775e4576ee1aa85c4902d2ad90c236c1  models/b6/a12_conditions.joblib
+== 이미지 다시 빌드
+#11 DONE 5.8s
+
+#12 [predictor] resolving provenance for metadata file
+#12 DONE 0.0s
+ predictor  Built
+== 이미지 안의 최종 모델
+ Network b7-final_default  Creating
+ Network b7-final_default  Created
+MODEL_PATH models/b6/a12_conditions.joblib sha256 527c14757b24b68b selected c2_new_observed
+== Apache(web) 실행
+ web Pulling 
+ b671abafbda5 Pulling fs layer 
+ 48fb00926fe4 Pulling fs layer 
+ a842205e64a8 Pulling fs layer 
+ 4f4fb700ef54 Pulling fs layer 
+ bd4533941ed3 Pulling fs layer 
+ 535309d9664e Pulling fs layer 
+ b671abafbda5 Download complete 
+ 48fb00926fe4 Downloading [===>                                               ]  2.097MB/30.2MB
+ 48fb00926fe4 Downloading [==========>                                        ]  6.291MB/30.2MB
+ 48fb00926fe4 Downloading [===================>                               ]  11.53MB/30.2MB
+ 4f4fb700ef54 Download complete 
+ 48fb00926fe4 Downloading [==========================>                        ]  15.73MB/30.2MB
+ 535309d9664e Downloading [===>                                               ]  1.049MB/13.4MB
+ 48fb00926fe4 Downloading [==================================>                ]  20.97MB/30.2MB
+ a842205e64a8 Download complete 
+ 48fb00926fe4 Downloading [=========================================>         ]  25.17MB/30.2MB
+ 535309d9664e Downloading [===>                                               ]  1.049MB/13.4MB
+ 48fb00926fe4 Downloading [==============================================>    ]  28.31MB/30.2MB
+ 535309d9664e Downloading [=======>                                           ]  2.097MB/13.4MB
+ 48fb00926fe4 Download complete 
+ bd4533941ed3 Downloading [==========================>                        ]  1.049MB/1.981MB
+ 535309d9664e Downloading [=======>                                           ]  2.097MB/13.4MB
+ 48fb00926fe4 Extracting 1 s
+ bd4533941ed3 Downloading [==========================>                        ]  1.049MB/1.981MB
+ 535309d9664e Downloading [===========>                                       ]  3.146MB/13.4MB
+ 48fb00926fe4 Extracting 1 s
+ bd4533941ed3 Downloading [==========================>                        ]  1.049MB/1.981MB
+ 535309d9664e Downloading [===================>                               ]  5.243MB/13.4MB
+ 48fb00926fe4 Extracting 1 s
+ bd4533941ed3 Downloading [==========================>                        ]  1.049MB/1.981MB
+ 535309d9664e Downloading [===============================>                   ]  8.389MB/13.4MB
+ 48fb00926fe4 Extracting 1 s
+ bd4533941ed3 Downloading [==========================>                        ]  1.049MB/1.981MB
+ 535309d9664e Downloading [===============================>                   ]  8.389MB/13.4MB
+ 4f4fb700ef54 Pull complete 
+ a842205e64a8 Pull complete 
+ 48fb00926fe4 Pull complete 
+ bd4533941ed3 Download complete 
+ 535309d9664e Downloading [==============================================>    ]  12.58MB/13.4MB
+ bd4533941ed3 Extracting 1 s
+ 535309d9664e Download complete 
+ bd4533941ed3 Pull complete 
+ 535309d9664e Extracting 1 s
+ b671abafbda5 Pull complete 
+ 535309d9664e Pull complete 
+ 7f36d23df953 Download complete 
+ 6a021dcec4bc Download complete 
+ web Pulled 
+ Container b7-final-web-1  Creating
+ Container b7-final-web-1  Created
+ Container b7-final-web-1  Starting
+ Container b7-final-web-1  Started
+NAME             IMAGE       COMMAND                  SERVICE   CREATED          STATUS         PORTS
+b7-final-web-1   httpd:2.4   "httpd-foreground -c…"   web       34 seconds ago   Up 3 seconds   127.0.0.1:8081->80/tcp
+index.html 200 Apache/2.4.71 (Unix) 8554
+app.js 200 Apache/2.4.71 (Unix) 43412
+style.css 200 Apache/2.4.71 (Unix) 16378
+docs/b6-results/replay_c2_new_observed.jsonl 200 Apache/2.4.71 (Unix) 413517
+== 컨테이너 백엔드가 최종 모델로 만든 결과를 Apache가 제공하는지 확인(실측 ZIP 재생, 실제 API 아님)
+컨테이너 재생 384 건, 회귀 안내 198
+latest.json 작성 docker-check ready 0.5047
+Apache latest.json 200 Apache/2.4.71 (Unix) docker-check 3 api_moving True
+== 실제 GBIS 실시간 실행은 API 키가 없어 하지 않음
+ Container b7-final-web-1  Stopping
+ Container b7-final-web-1  Stopped
+ Container b7-final-web-1  Removing
+ Container b7-final-web-1  Removed
+ Network b7-final_default  Removing
+ Network b7-final_default  Removed
+== 완료 2026-12-07T23:13:57+09:00

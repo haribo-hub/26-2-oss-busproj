@@ -20,6 +20,7 @@ const REASON_FALLBACK = "지금은 만석 예측을 안내할 수 없습니다."
 
 // API 좌석은 확인됐지만 모델 입력을 만들지 못한 경우를 좌석 누락과 구분한다.
 const SEATS_KNOWN_INPUT_MISSING = "현재 좌석은 확인했지만, 만석 예측에 필요한 관측 정보가 아직 부족합니다.";
+const ZERO_SEAT_HOLD = "현재 만석(0석)이라 도착 시 만석 위험 예측은 보류합니다.";
 
 const POSITION_LABELS = {
   at_stop: "정류장 정차 중 (at_stop)",
@@ -40,12 +41,21 @@ const METHODS = ["current_seat", "historical_rate", "logistic_regression"];
 const DEFAULT_TARGET_STATION_SEQ = 13;
 const NON_STOP_STATION_SEQS = [2];
 
-// 기본 자동 탐색 경로 (저장소 루트 기준 ./docs/b2-results/replay_a.jsonl 우선)
+// 기본 자동 탐색 경로. 최종 모델(B6 조건 2) 실측 재생 결과를 연다(B7).
 const AUTO_REPLAY_PATHS = [
-  "./docs/b2-results/replay_a.jsonl",
-  "../docs/b2-results/replay_a.jsonl",
-  "./replay_a.jsonl"
+  "./docs/b6-results/replay_c2_new_observed.jsonl",
+  "../docs/b6-results/replay_c2_new_observed.jsonl",
+  "./replay_c2_new_observed.jsonl"
 ];
+
+// 판정에 쓴 좌석의 출처(B5). API 원본 좌석과 같은 운행에서 유지한 최근 좌석을 구분한다(B7).
+const SEAT_SOURCE_LABELS = {
+  api_stop: "정류장 정차 중 API 관측",
+  api_moving: "이동 중 API 관측",
+  carried_same_stop: "최근 확인 좌석 (같은 정류장)",
+  carried_previous_stop: "최근 확인 좌석 (이전 정류장)",
+  carried_zero: "최근 확인 좌석 (0석 유지)"
+};
 
 // =========================================================================
 // 2. 파일 로드 전 확인용 기본 샘플 (GuidanceResult 형식과 동일)
@@ -141,13 +151,25 @@ const state = {
 // =========================================================================
 // 4. 유틸리티 함수
 // =========================================================================
+// 판정에 쓴 좌석(effective_seats). 이전 형식 파일처럼 없으면 API 원본 좌석을 쓴다(B7).
+function seatCount(sel) {
+  const seats = sel && "effective_seats" in sel ? sel.effective_seats : sel?.remaining_seats;
+  return Number.isInteger(seats) && seats >= 0 ? seats : null;
+}
+
+function isCarriedSeat(sel) {
+  return typeof sel?.seat_source === "string" && sel.seat_source.startsWith("carried_");
+}
+
 function hasSeatCount(sel) {
-  return Number.isInteger(sel?.remaining_seats) && sel.remaining_seats >= 0;
+  return seatCount(sel) !== null;
 }
 
 // 이용자용 문구. 내부 코드는 붙이지 않는다.
 function formatReason(code, record) {
   if (code === "unknown_current_seats" && hasSeatCount(record?.selected)) return SEATS_KNOWN_INPUT_MISSING;
+  // 최종 모델은 0석 입력을 학습하지 않아 도착 시 위험을 보류한다. 현재 만석은 좌석 카드가 안내한다(B7).
+  if (code === "outside_training_support" && seatCount(record?.selected) === 0) return ZERO_SEAT_HOLD;
   return REASON_LABELS[code] || REASON_FALLBACK;
 }
 
@@ -327,20 +349,24 @@ function renderSeatCard(record) {
     meta.textContent = "";
     return;
   }
-  if (sel.remaining_seats === null || sel.remaining_seats === undefined) {
+  const seats = seatCount(sel);
+  const carried = isCarriedSeat(sel);
+  if (seats === null) {
     card.className = "summary-card seat-card is-unknown";
     value.textContent = "좌석 미상";
     note.textContent = "좌석 정보가 수신되지 않았습니다 (0석과 다름)";
-  } else if (sel.remaining_seats === 0) {
+  } else if (seats === 0) {
     card.className = "summary-card seat-card is-zero";
     value.textContent = "0석";
-    note.textContent = "현재 만석 · 지금 빈 좌석이 없습니다";
+    note.textContent = carried ? "현재 만석 · 최근 확인한 0석을 유지 중입니다" : "현재 만석 · 지금 빈 좌석이 없습니다";
   } else {
     card.className = "summary-card seat-card";
-    value.textContent = `${sel.remaining_seats}석`;
-    note.textContent = "현재 차량 관측 정보";
+    value.textContent = `${seats}석`;
+    note.textContent = carried ? "최근 확인 좌석 · 이번 응답에는 좌석 정보가 없습니다" : "현재 차량 관측 정보";
   }
-  meta.textContent = `차량 ${sel.vehicle_id || "식별 불가"} · ${formatClock(sel.received_at)} 수신`;
+  const source = SEAT_SOURCE_LABELS[sel.seat_source];
+  meta.textContent = `차량 ${sel.vehicle_id || "식별 불가"} · ${formatClock(sel.received_at)} 수신`
+    + (seats !== null && source ? ` · ${source}` : "");
 }
 
 function renderRiskCard(res, record) {
@@ -581,7 +607,7 @@ async function tryAutoLoadReplay() {
 
   loadRecords(
     SAMPLE_RECORDS,
-    "가상 테스트 샘플 4건(실제 운행 데이터 아님)을 표시 중입니다. 'replay_a.jsonl 파일 열기' 버튼으로 실제 운행 데이터 384건을 불러오세요.",
+    "가상 테스트 샘플 4건(실제 운행 데이터 아님)을 표시 중입니다. 'replay_c2_new_observed.jsonl 파일 열기' 버튼으로 실제 운행 데이터 384건을 불러오세요.",
     false
   );
 }
@@ -655,7 +681,7 @@ document.getElementById("btn-jump-unselected").addEventListener("click", () => {
 
 document.getElementById("btn-jump-unknown-seat").addEventListener("click", () => {
   jumpToNextMatching(
-    (r) => r.selected && (r.selected.remaining_seats === null || r.selected.remaining_seats === undefined),
+    (r) => r.selected && seatCount(r.selected) === null,
     "현재 데이터에서 좌석 미상(remaining_seats: null) 기록을 찾지 못했습니다."
   );
 });
@@ -802,8 +828,11 @@ function renderLive(displayRecord, statusClass) {
   const backendStale = statusClass === "ok" && displayRecord.selection_reason === "stale_observation";
   const headerClass = backendFailed || backendStale ? "error" : statusClass;
   const reason = displayRecord.selection_reason;
+  // 백엔드의 이번 GBIS 조회가 실패했지만 직전 위치로 판정을 유지한 경우(B5 location_api_status)를 알린다(B7).
+  const apiStatus = displayRecord.location_api_status;
   let headline;
-  if (headerClass === "ok") headline = "버스 정보 자동 갱신 중";
+  if (headerClass === "ok" && apiStatus === "last_poll_failed") headline = "최근 조회 실패 · 직전 버스 정보로 안내 중";
+  else if (headerClass === "ok") headline = "버스 정보 자동 갱신 중";
   else if (reason === "live_waiting") headline = "버스 정보를 기다리는 중";
   else if (reason === "live_fetch_failed" || reason === "live_invalid_response" || backendFailed) {
     headline = "버스 정보를 불러오지 못했습니다";
@@ -827,6 +856,7 @@ function renderLive(displayRecord, statusClass) {
       + ` · 갱신 #${live.accepted.update_id}`
     : "";
   const diagnostic = `화면 조회 주기 ${LIVE_POLL_MS / 1000}초(버스 정보 수집은 백엔드 약 60초) · ${pollText}${freshness}`
+    + `${apiStatus ? ` · API 수신 상태 ${apiStatus}` : ""}`
     + `${live.note ? ` · ${live.note}` : ""}${reason ? ` · 상태 코드 ${reason}` : ""}`;
   const diag = document.getElementById("live-diagnostics");
   diag.hidden = false;

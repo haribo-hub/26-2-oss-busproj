@@ -1,0 +1,32 @@
+== B7 Ubuntu 검증 2026-12-07T22:56:56+09:00
+Ubuntu 26.04.1 LTS aarch64 kernel 7.0.0-38-generic
+== 입력 파일 해시
+527c14757b24b68bbaf47a2e9e523d9e775e4576ee1aa85c4902d2ad90c236c1  models/b6/a12_conditions.joblib
+e479e8881d8763627bcd75baae84d7db51613740b94df641ec12c893233eb09e  docs/b6-results/evaluation.json
+3591c1d121f37502d5756cc57918451a83e678ca774da92b60719896f43c9053  docs/b6-results/replay_c2_new_observed.jsonl
+4fac8d408de954f063f5cd5c841baf27b439330f1ad5905c0cb9f417a99385a4  data/processed/6002/a12_b_2026/b_inputs.csv
+Python 3.14.4 sklearn 1.9.1 pandas 2.3.3 numpy 2.5.5 joblib 1.6.0 scipy 1.18.1
+== 전체 테스트
+----------------------------------------------------------------------
+Ran 135 tests in 0.411s
+
+OK
+== B6 학습 재현(검증용, /tmp 출력)
+{"validation": {"rows": 1600, "trips": 293}, "test": {"rows": 1357, "trips": 236}}
+ddee7055f6edc703c4b8eac9e36959e2beb842b0f810bc62a9da035a44280c34  /tmp/b7-a12.joblib
+e479e8881d8763627bcd75baae84d7db51613740b94df641ec12c893233eb09e  /tmp/b7-eval.json
+evaluation.json 동일: True | 선택 조건: c2_new_observed
+thresholds 동일: True
+min_trained_seats 동일: True
+condition_features 동일: True
+selected_condition 동일: True
+== 최종 모델 384건 재생(조건 생략 = 모델 파일 선택 조건)
+3b3d64640d0bf6f037cee66474a2d825c21aea748512414e2bb1c5f9bd716ac6  /tmp/b7-replay.jsonl
+갱신 384/384, 선택·판정·보류 동일 384건, 회귀 점수 최대 차이 4.44e-16, 바이트 동일 False
+회귀 안내 198 / 384
+== 웹 정적 서버(python http.server) 연동
+index.html 200 8554
+app.js 200 42405
+style.css 200 16378
+docs/b6-results/replay_c2_new_observed.jsonl 200 413517
+== 완료 2026-12-07T22:57:06+09:00

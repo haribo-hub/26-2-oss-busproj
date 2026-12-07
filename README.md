@@ -18,15 +18,17 @@
 
 ## 실행 화면
 
-시뮬레이션의 42번째 기록은 2026년 12월 3일 오전 7시 41분(KST)에 수집한 버스 데이터입니다.
+최종 모델(B6 조건 2) 시뮬레이션의 41번째 기록은 2026년 12월 3일 오전 7시 40분(KST)에 수집한 버스 데이터입니다.
 
-한신더휴에 있는 버스에 3석이 남아 있었고, 예솔초까지 두 정차 지점을 남긴 상황에서 모델은 만석 위험이 있다고 판단했습니다.
+창의고에서 한신더휴로 이동 중인 버스에 3석이 남아 있었고, 예솔초까지 세 정차 지점을 남긴 상황에서 모델은 만석 위험이 있다고 판단했습니다. 같은 버스는 3분 뒤 한신더휴에서 0석으로 관측됐지만, 예솔초 도착 좌석은 수집되지 않아 실제 만석 여부는 확인하지 못했습니다.
 
-화면에 표시된 55.32%는 모델이 계산한 위험 점수이며, 실제 만석 발생 확률과는 다를 수 있습니다.
+화면에 표시된 50.47%는 모델이 계산한 위험 점수이며, 실제 만석 발생 확률과는 다를 수 있습니다.
 
-![데스크톱 시뮬레이션 화면. 현재 좌석 3석과 예솔초 도착 시 만석 위험을 나란히 표시](docs/images/replay-desktop.png)
+![데스크톱 시뮬레이션 화면. 최종 모델로 현재 좌석 3석과 예솔초 도착 시 만석 위험을 나란히 표시](docs/images/replay-desktop.png)
 
 <img src="docs/images/replay-mobile.png" width="390" alt="모바일 시뮬레이션 화면. 같은 기록의 현재 좌석 3석과 도착 시 만석 위험을 위아래로 표시">
+
+현재 좌석 카드는 판정에 쓴 좌석과 그 출처를 함께 보여 줍니다. 이번 API 응답에 좌석이 없을 때 같은 운행에서 최근 확인한 좌석을 쓰면 "최근 확인 좌석"으로 표시합니다. 0석이면 현재 만석으로 안내하고, 도착 시 만석 위험 예측은 보류합니다(최종 모델은 0석 입력을 학습하지 않았습니다).
 
 ## 설치 및 실행
 
@@ -55,9 +57,9 @@ cd 26-2-oss-busproj
 ```bash
 export BUS_WEB_DIR="$(mktemp -d)"
 export BUS_UID="$(id -u)" BUS_GID="$(id -g)"
-mkdir -p "$BUS_WEB_DIR/docs/b2-results"
+mkdir -p "$BUS_WEB_DIR/docs/b6-results"
 cp index.html app.js style.css "$BUS_WEB_DIR/"
-cp docs/b2-results/replay_a.jsonl "$BUS_WEB_DIR/docs/b2-results/"
+cp docs/b6-results/replay_c2_new_observed.jsonl "$BUS_WEB_DIR/docs/b6-results/"
 printf '%s\n' "$BUS_WEB_DIR"
 ```
 
@@ -75,7 +77,7 @@ docker compose up -d web
 
 <http://127.0.0.1:8081/>
 
-저장된 버스 운행 기록이 자동으로 열립니다. 슬라이더나 다음 버튼을 이용해 42번째 기록으로 이동하면 위의 실행 화면과 같은 장면을 확인할 수 있습니다.
+저장된 버스 운행 기록이 자동으로 열립니다. 슬라이더나 다음 버튼을 이용해 41번째 기록으로 이동하면 위의 실행 화면과 같은 장면을 확인할 수 있습니다.
 
 종료 방법:
 
@@ -167,7 +169,7 @@ python -m src.run_live --output "$BUS_WEB_DIR/latest.json"
 
 종료할 때는 예측 프로그램과 웹 서버를 실행한 터미널에서 각각 Ctrl+C를 누릅니다.
 
-[수집 ZIP에서 시뮬레이션 파일(replay_a.jsonl) 다시 만들기 및 기존 실행 방법](https://github.com/leseok/26-2-oss-busproj/blob/d481827958c1d70233923d7dbd5bfe7bcbd103f5/README.md#발표용-실측-재생)
+수집 ZIP에서 최종 모델의 시뮬레이션 파일(replay_c2_new_observed.jsonl)을 다시 만드는 명령은 [B6 실행 방법](docs/b6-a12-retrain.md#실행-방법)에 있습니다. 기존 모델의 실행 방법은 [이전 README](https://github.com/leseok/26-2-oss-busproj/blob/d481827958c1d70233923d7dbd5bfe7bcbd103f5/README.md#발표용-실측-재생)를 참고하세요.
 
 </details>
 
@@ -254,13 +256,29 @@ flowchart TD
     Track --> Predict["만석 위험 예측 및 판단 보류"]
     Model --> Predict
     Predict -->|실시간| Live["latest.json"]
-    Predict -->|시뮬레이션| Replay["replay_a.jsonl"]
+    Predict -->|시뮬레이션| Replay["replay_c2_new_observed.jsonl"]
     Live --> Apache["Apache 웹 서버"]
     Replay --> Apache
     Apache --> UI["웹 브라우저"]
 ```
 
+## 최종 모델과 성능 한계
+
+최종 모델은 A12 개선 자료로 다시 학습한 로지스틱 회귀(B6 조건 2)입니다(`models/b6/a12_conditions.joblib`, 조건 `c2_new_observed`). 같은 운행의 최근 유효 좌석과 그 좌석을 받은 뒤 지난 정류장 수를 입력에 넣었고, 학습 정답은 예솔초 카드 태그로 직접 관측한 좌석만 썼습니다. 실시간 모드(`src/run_live.py`, Docker)와 시뮬레이션 파일 모두 이 모델을 사용합니다.
+
 모델의 성능을 평가할 때는 버스가 예솔초에 도착한 시점에 잔여 좌석이 실제로 0석으로 확인된 경우를 만석으로 판단합니다.
+
+| 2026년 9~10월 평가 (직접 관측 정답만) | 최종 모델 | 기존 모델 A |
+| --- | --- | --- |
+| 판정 비율 | 65.9% | 52.3% |
+| 모든 회귀 모델이 판정한 같은 행에서 맞힌 만석 행 | 4 | 2 |
+| 같은 행의 오경보 | 9 | 4 |
+| 경보를 받은 비만석 운행 | 8 | 4 |
+| 경보를 받은 만석 운행 | 2/3 | 2/3 |
+
+- 평가 구간의 직접 관측 만석은 3운행(33행)뿐이라 최종 모델이 기존 모델보다 낫다고 결론 내릴 수 없습니다. 7~8월 검증 구간에서는 기존 모델 A의 점수가 더 높았습니다.
+- 최종 모델은 오경보가 늘었습니다.
+- 0석 입력은 학습 자료에 없어 회귀가 판정하지 않고, 현재 만석으로만 안내합니다.
 
 공개된 시뮬레이션 자료(실제 운행 데이터)에서 예솔초에 처음 도착한 시점의 좌석을 확인할 수 있었던 11건은 모두 좌석이 남아 있었습니다.
 
@@ -268,7 +286,9 @@ flowchart TD
 
 또한 화면에 표시되는 위험 점수는 모델이 계산한 값이며, 실제 만석 발생 확률과는 다를 수 있습니다.
 
-- [모델 평가 및 실험 결과](docs/b2-model-evaluation.md)
+- [최종 모델 학습·비교와 한계](docs/b6-a12-retrain.md)
+- [최종 웹 연동·통합 검증 기록](docs/b7-final-integration.md)
+- [기존 모델 평가 및 실험 결과](docs/b2-model-evaluation.md)
 - [서비스 설계 및 판단 기준](docs/service-design.md)
 
 ## 팀원 및 출처
@@ -276,7 +296,7 @@ flowchart TD
 | 팀원 | 담당 업무 |
 | --- | --- |
 | [@leseok](https://github.com/leseok) | GBIS 데이터 수집, pandas를 이용한 과거 데이터 가공, 차량 추적, 실시간 예측 및 실행환경 통합 |
-| [@haribo-hub](https://github.com/haribo-hub) | 현재 좌석 및 과거 만석률을 이용한 예측 방법 구현, 로지스틱 회귀 모델 학습 및 평가, 실측 데이터 기반 시뮬레이션 검증 |
+| [@haribo-hub](https://github.com/haribo-hub) | 현재 좌석 및 과거 만석률을 이용한 예측 방법 구현, 로지스틱 회귀 모델 학습 및 평가, 실측 데이터 기반 시뮬레이션 검증, 실시간 좌석 보완 규칙과 최종 모델 재학습, 최종 웹 연동·통합 검증(B7) |
 | [@UWEISHERE13](https://github.com/UWEISHERE13) | 웹 화면 개발, 반응형 UI, 시뮬레이션 연동 및 실시간 자동 갱신 |
 
 - [경기도 버스위치정보 조회](https://www.data.go.kr/data/15080648/openapi.do)
@@ -288,7 +308,7 @@ flowchart TD
 
 공공누리 제1유형(출처 표시)에 따라 사용했습니다.
 
-- [모델 실행 및 재현 방법](models/b2/README.md)
+- [최종 모델 실행 및 재현 방법](docs/b6-a12-retrain.md#실행-방법) · [기존 모델](models/b2/README.md)
 - [웹 시연 방법](docs/c4-web-check-and-demo.md)
 - [기존 상세 실행 방법 및 개발 기록](https://github.com/leseok/26-2-oss-busproj/blob/d481827958c1d70233923d7dbd5bfe7bcbd103f5/README.md)
 
